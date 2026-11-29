@@ -96,5 +96,6 @@ extension AppDelegate {
         coverRecoveryItem = nil
         coverRecoveryAttempts = 0
         refreshVeilHealth()
+        prewarmPresentationBackground()
     }
 }

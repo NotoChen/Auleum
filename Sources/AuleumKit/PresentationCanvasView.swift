@@ -1,5 +1,36 @@
 import AppKit
 
+/// 背景层可见性。视频配置后、首帧就绪前，图片/环境背景/默认渐变继续
+/// 作为兜底可见；就绪后再让位给视频。单独抽出来便于测试组合。
+struct PresentationBackdropVisibility: Equatable {
+    var showsImage: Bool
+    var showsVideo: Bool
+    var showsAmbient: Bool
+    var showsDefault: Bool
+    var showsShade: Bool
+
+    static func resolve(
+        hasImage: Bool,
+        hasVideo: Bool,
+        videoReady: Bool,
+        ambientEnabled: Bool,
+        usesDefaultBackdrop: Bool
+    ) -> PresentationBackdropVisibility {
+        let videoReady = hasVideo && videoReady
+        let showsImage = hasImage && !videoReady
+        let showsAmbient = ambientEnabled && !hasImage && !videoReady
+        return PresentationBackdropVisibility(
+            showsImage: showsImage,
+            showsVideo: hasVideo,
+            showsAmbient: showsAmbient,
+            showsDefault: !showsImage && !videoReady && !showsAmbient
+                && usesDefaultBackdrop,
+            showsShade: showsImage || hasVideo || showsAmbient
+                || usesDefaultBackdrop
+        )
+    }
+}
+
 /// 展示模式的实际画布。窗口、设置预览和 DEBUG 预览共用同一套布局，
 /// 避免预览与实际幕帘各维护一份时钟样式。
 public final class PresentationCanvasView: NSView {
@@ -113,6 +144,9 @@ public final class PresentationCanvasView: NSView {
         videoBackground.autoresizingMask = [.width, .height]
         videoBackground.onUnavailable = { [weak self] in
             self?.handleVideoUnavailable()
+        }
+        videoBackground.onReadyForDisplay = { [weak self] in
+            self?.handleVideoReady()
         }
         addSubview(videoBackground)
         if let videoPath {
@@ -366,6 +400,10 @@ public final class PresentationCanvasView: NSView {
         applyChrome()
     }
 
+    private func handleVideoReady() {
+        applyBackdropVisibility()
+    }
+
     public func setClockStyle(_ style: PresentationClockStyle) {
         clockView.setStyle(style)
         applyCustomPositions()
@@ -453,27 +491,25 @@ public final class PresentationCanvasView: NSView {
         videoBackground.videoPath != nil
     }
 
-    private var hasAmbientBackdrop: Bool {
-        ambientStyle != .off && background.image == nil && !hasVideo
-    }
-
     private func applyBackdropVisibility() {
-        let hasImage = background.image != nil
-        let hasVideo = self.hasVideo
-        let hasAmbient = hasAmbientBackdrop
-        background.isHidden = !hasImage || hasVideo
-        videoBackground.isHidden = !hasVideo
-        ambientBackdrop.isHidden = !hasAmbient
-        defaultBackdrop.isHidden = hasImage || hasVideo || hasAmbient
-            || !usesDefaultBackdrop
+        let layers = PresentationBackdropVisibility.resolve(
+            hasImage: background.image != nil,
+            hasVideo: hasVideo,
+            videoReady: videoBackground.isReadyForDisplay,
+            ambientEnabled: ambientStyle != .off,
+            usesDefaultBackdrop: usesDefaultBackdrop
+        )
+        background.isHidden = !layers.showsImage
+        videoBackground.isHidden = !layers.showsVideo
+        ambientBackdrop.isHidden = !layers.showsAmbient
+        defaultBackdrop.isHidden = !layers.showsDefault
         // 隐藏的渐变层不要标脏：否则仍会为整屏生成用不到的 backing store。
-        if !defaultBackdrop.isHidden {
+        if layers.showsDefault {
             defaultBackdrop.needsDisplay = true
         }
         // 纯色幕布不需要为图片准备的上暗下亮渐变，否则幕布颜色会被改写。
-        shade.isHidden = !(hasImage || hasVideo || hasAmbient
-            || usesDefaultBackdrop)
-        if !shade.isHidden {
+        shade.isHidden = !layers.showsShade
+        if layers.showsShade {
             shade.needsDisplay = true
         }
     }
@@ -608,7 +644,8 @@ public final class PresentationCanvasView: NSView {
     /// 图片和内置渐变上保持浅色文字，必要时保留玻璃底板。
     private func applyChrome() {
         let chrome = PresentationChromeResolver.resolve(
-            hasImage: background.image != nil || hasVideo || hasAmbientBackdrop,
+            hasImage: background.image != nil || hasVideo
+                || ambientStyle != .off,
             usesDefaultBackdrop: usesDefaultBackdrop,
             color: backgroundColor,
             componentBackground: componentBackground,

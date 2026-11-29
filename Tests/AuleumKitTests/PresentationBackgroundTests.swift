@@ -47,6 +47,64 @@ struct PresentationBackgroundTests {
         #expect(max(image.width, image.height) == 512)
     }
 
+    @Test("Cached backgrounds can be looked up without decoding")
+    func cacheLookup() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("veil-cache-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try #require(makeImage(width: 900, height: 450))
+        let rep = NSBitmapImageRep(cgImage: source)
+        let data = try #require(rep.representation(using: .png, properties: [:]))
+        try data.write(to: url)
+
+        #expect(
+            PresentationBackgroundLoader.cached(
+                path: url.path,
+                maxPixelSize: 512
+            ) == nil
+        )
+        let image = try #require(
+            PresentationBackgroundLoader.load(
+                path: url.path,
+                maxPixelSize: 512
+            )
+        )
+        let cached = try #require(
+            PresentationBackgroundLoader.cached(
+                path: url.path,
+                maxPixelSize: 512
+            )
+        )
+        #expect(cached.width == image.width)
+        #expect(cached.height == image.height)
+    }
+
+    @Test("Prewarm fills the cache in the background")
+    func prewarmFillsCache() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("veil-prewarm-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try #require(makeImage(width: 900, height: 450))
+        let rep = NSBitmapImageRep(cgImage: source)
+        let data = try #require(rep.representation(using: .png, properties: [:]))
+        try data.write(to: url)
+
+        await withCheckedContinuation { continuation in
+            PresentationBackgroundLoader.prewarm(
+                path: url.path,
+                maxPixelSize: 512
+            ) {
+                continuation.resume()
+            }
+        }
+        #expect(
+            PresentationBackgroundLoader.cached(
+                path: url.path,
+                maxPixelSize: 512
+            ) != nil
+        )
+    }
+
     private func makeImage(width: Int, height: Int) -> CGImage? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(

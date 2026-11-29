@@ -100,14 +100,18 @@ public final class PresentationOverlay {
             let target = PresentationBackgroundLoader.recommendedPixelSize(
                 for: screens
             )
-            if let image = PresentationBackgroundLoader.load(
+            if hasVideo {
+                // 视频会盖住图片；只在缓存命中时保留为视频失败兜底，
+                // 不在起幕路径同步解码一张马上会被挡住的图。
+                backgroundImage = PresentationBackgroundLoader.cached(
+                    path: imagePath,
+                    maxPixelSize: target
+                )
+            } else if let image = PresentationBackgroundLoader.load(
                 path: imagePath,
                 maxPixelSize: target
             ) {
                 backgroundImage = image
-            } else if hasVideo {
-                // 视频优先；图片读不到不应阻止视频幕帘启动。
-                backgroundImage = nil
             } else {
                 return false
             }
@@ -184,12 +188,12 @@ public final class PresentationOverlay {
 
     public func setImagePath(_ path: String?) {
         imagePath = path
-        let screens = windows.map(\.screen)
-        if let path, !path.isEmpty {
+        if let path, !path.isEmpty, !windows.isEmpty {
+            // 幕帘开着时立即换图；预热由调用方在起幕前完成。
             backgroundImage = PresentationBackgroundLoader.load(
                 path: path,
                 maxPixelSize: PresentationBackgroundLoader.recommendedPixelSize(
-                    for: screens
+                    for: windows.map(\.screen)
                 )
             )
         } else {
@@ -310,14 +314,32 @@ public final class PresentationOverlay {
             return false
         }
         if let path = imagePath, !path.isEmpty {
-            backgroundImage = PresentationBackgroundLoader.load(
-                path: path,
-                maxPixelSize: PresentationBackgroundLoader.recommendedPixelSize(
-                    for: screens
-                )
+            let target = PresentationBackgroundLoader.recommendedPixelSize(
+                for: screens
             )
-            if backgroundImage == nil, (videoPath ?? "").isEmpty {
-                return false
+            if let cached = PresentationBackgroundLoader.cached(
+                path: path,
+                maxPixelSize: target
+            ) {
+                backgroundImage = cached
+            } else if backgroundImage == nil {
+                // 没有旧图可用时才同步解码；视频优先时交给视频，
+                // 视频失败再回落到默认背景。
+                if (videoPath ?? "").isEmpty {
+                    guard let image = PresentationBackgroundLoader.load(
+                        path: path,
+                        maxPixelSize: target
+                    ) else {
+                        return false
+                    }
+                    backgroundImage = image
+                }
+            } else if (videoPath ?? "").isEmpty {
+                // 旧尺寸的图继续显示，新尺寸在后台解码，避免热插拔卡主线程。
+                PresentationBackgroundLoader.prewarm(
+                    path: path,
+                    maxPixelSize: target
+                )
             }
         }
 

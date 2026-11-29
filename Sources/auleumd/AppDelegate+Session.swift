@@ -784,6 +784,47 @@ extension AppDelegate {
         return String(format: "%02d:%02d", minutes, secs)
     }
 
+    /// 后台预热起幕要用的背景图，避免第一次起幕在主线程同步解码。
+    /// 只预热全局图和当前场景图；把所有场景图都塞进缓存会互相挤掉。
+    func prewarmPresentationBackground() {
+        guard config.presentationModeEnabled else { return }
+        let screens = ScreenInventory.current()
+        guard !screens.isEmpty else { return }
+        // 和 turnOn 用同一套屏幕角色，否则会把黑幕屏的最大分辨率当成
+        // 预热目标，缓存命中不了真正要显示的展示屏。
+        let presentationEnabled = veilOn
+            ? sessionPresentationEnabled
+            : config.presentationModeEnabled
+        let presentationScreens = screens.filter {
+            displayRole(
+                isMain: $0.isMain,
+                presentationEnabled: presentationEnabled,
+                scene: sessionScene
+            ) == .presentation
+        }
+        guard !presentationScreens.isEmpty else { return }
+        let target = PresentationBackgroundLoader.recommendedPixelSize(
+            for: presentationScreens
+        )
+        var paths = Set<String>()
+        if !config.presentationImagePath.isEmpty {
+            paths.insert(config.presentationImagePath)
+        }
+        if let sessionScene {
+            let path = config.sceneProfile(for: sessionScene)
+                .backgroundImagePath
+            if !path.isEmpty {
+                paths.insert(path)
+            }
+        }
+        for path in paths {
+            PresentationBackgroundLoader.prewarm(
+                path: path,
+                maxPixelSize: target
+            )
+        }
+    }
+
     func startPresentationTimer() {
         stopPresentationTimer()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in

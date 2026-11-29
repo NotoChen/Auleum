@@ -71,6 +71,7 @@ extension AppDelegate {
                 self.shield.hidesCursor = updated.hideCursorDuringVeil
                 self.presentation?.hidesCursor = updated.hideCursorDuringVeil
                 self.refreshRemoteMode()
+                self.prewarmPresentationBackground()
                 self.shield.setBackgroundColor(AuleumColor(hex: updated.veilColor) ?? .black)
                 self.sentinel.preventsClamshellSleep = updated.clamshellModeEnabled
                 self.resetAutomationState()

@@ -191,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusItem()
         refreshRemoteMode()
+        prewarmPresentationBackground()
         setupSignalHandling()
         setupHealthWatchdog()
         globalHotkey = GlobalHotkey(

@@ -39,11 +39,17 @@ public enum PresentationVideoLoader {
 /// 单个 AVPlayer 同时驱动多个 AVPlayerLayer 的未保证行为。
 final class PresentationVideoBackgroundView: NSView {
     var onUnavailable: (() -> Void)?
+    /// 首帧已经可以显示。画布在此之前继续显示图片或默认背景，
+    /// 避免视频解码的约 0.3 秒里只剩一块黑屏。
+    var onReadyForDisplay: (() -> Void)?
 
     private var playerLayer: AVPlayerLayer?
     private var player: AVQueuePlayer?
     private var looper: AVPlayerLooper?
+    private var currentItemObservation: NSKeyValueObservation?
     private var statusObservation: NSKeyValueObservation?
+    private var readinessObservation: NSKeyValueObservation?
+    private(set) var isReadyForDisplay = false
     private(set) var videoPath: String?
 
     override init(frame frameRect: NSRect) {
@@ -67,6 +73,19 @@ final class PresentationVideoBackgroundView: NSView {
         layer.frame = bounds
         layer.contentsScale = window?.backingScaleFactor ?? 1
         playerLayer = layer
+        readinessObservation = layer.observe(
+            \.isReadyForDisplay,
+            options: [.new]
+        ) { [weak self] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            DispatchQueue.main.async {
+                guard let self,
+                      self.playerLayer === layer,
+                      !self.isReadyForDisplay else { return }
+                self.isReadyForDisplay = true
+                self.onReadyForDisplay?()
+            }
+        }
         attachPlayerLayerIfNeeded(layer)
         return layer
     }
@@ -107,7 +126,36 @@ final class PresentationVideoBackgroundView: NSView {
         self.player = player
         self.looper = looper
         videoPath = path
-        statusObservation = item.observe(\.status, options: [.new]) {
+        observePlaybackFailures(of: player, path: path)
+        // 文件损坏或被删除时，AVPlayerLooper 不会产生 currentItem，只把
+        // 错误放在 looper.error 里；延迟检查一次，让画布真正回落到兜底。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self,
+                  self.videoPath == path,
+                  self.player?.currentItem == nil,
+                  self.looper?.error != nil else { return }
+            self.onUnavailable?()
+        }
+        player.play()
+        return true
+    }
+
+    /// AVPlayerLooper 会复制模板 item 来循环，模板自身的 status 捕获不到
+    /// 实际播放失败；改为观察队列当前真正在播的 item，循环换 item 时重挂。
+    private func observePlaybackFailures(of player: AVQueuePlayer, path: String) {
+        currentItemObservation = player.observe(
+            \.currentItem,
+            options: [.initial, .new]
+        ) { [weak self] player, _ in
+            DispatchQueue.main.async {
+                guard let self, self.videoPath == path else { return }
+                self.observeStatus(of: player.currentItem, path: path)
+            }
+        }
+    }
+
+    private func observeStatus(of item: AVPlayerItem?, path: String) {
+        statusObservation = item?.observe(\.status, options: [.initial, .new]) {
             [weak self] item, _ in
             guard item.status == .failed else { return }
             DispatchQueue.main.async {
@@ -115,8 +163,6 @@ final class PresentationVideoBackgroundView: NSView {
                 self.onUnavailable?()
             }
         }
-        player.play()
-        return true
     }
 
     func setPlayback(active: Bool) {
@@ -129,7 +175,10 @@ final class PresentationVideoBackgroundView: NSView {
     }
 
     func clear() {
+        currentItemObservation = nil
         statusObservation = nil
+        readinessObservation = nil
+        isReadyForDisplay = false
         playerLayer?.player = nil
         playerLayer?.removeFromSuperlayer()
         playerLayer = nil

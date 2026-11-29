@@ -21,6 +21,15 @@ public enum PresentationBackgroundLoader {
         return cache
     }()
 
+    /// 预热串行执行，避免设置页连续保存时同时解码多张大图。
+    private static let prewarmQueue = DispatchQueue(
+        label: "io.github.notochen.auleum.presentation-background",
+        qos: .utility
+    )
+    private static let prewarmLock = NSLock()
+    private static var pendingPrewarmKeys = Set<String>()
+    private static var pendingPrewarmWaiters: [String: [() -> Void]] = [:]
+
     public static func recommendedPixelSize(for screens: [ScreenSnapshot]) -> CGFloat {
         let maximum = screens.map { screen in
             max(screen.frame.width, screen.frame.height) * max(1, screen.scale)
@@ -67,6 +76,41 @@ public enum PresentationBackgroundLoader {
         let cost = image.bytesPerRow * image.height
         cache.setObject(entry, forKey: key, cost: cost)
         return image
+    }
+
+    /// 只读缓存，不解码；用于视频优先的起幕路径判断是否有可用兜底图。
+    public static func cached(path: String,
+                              maxPixelSize: CGFloat) -> CGImage? {
+        let url = URL(fileURLWithPath: path)
+        let key = cacheKey(url: url, maxPixelSize: maxPixelSize)
+        return cache.object(forKey: key)?.image
+    }
+
+    /// 在后台把图片解码进缓存，避免首次起幕在主线程等待 ImageIO。
+    /// 同一路径和尺寸重复请求会合并；回调只用于测试和诊断。
+    public static func prewarm(path: String,
+                               maxPixelSize: CGFloat,
+                               completion: (() -> Void)? = nil) {
+        let key = "\(path)|\(Int(ceil(max(256, maxPixelSize))))"
+        prewarmLock.lock()
+        let inserted = pendingPrewarmKeys.insert(key).inserted
+        if !inserted, let completion {
+            pendingPrewarmWaiters[key, default: []].append(completion)
+        }
+        prewarmLock.unlock()
+        guard inserted else { return }
+        prewarmQueue.async {
+            defer {
+                prewarmLock.lock()
+                pendingPrewarmKeys.remove(key)
+                let waiters = pendingPrewarmWaiters.removeValue(forKey: key) ?? []
+                prewarmLock.unlock()
+                for waiter in waiters { waiter() }
+                completion?()
+            }
+            guard isLoadable(path: path) else { return }
+            _ = load(path: path, maxPixelSize: maxPixelSize)
+        }
     }
 
     private static func cacheKey(url: URL, maxPixelSize: CGFloat) -> NSString {
