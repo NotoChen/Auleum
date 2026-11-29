@@ -40,7 +40,7 @@ public enum PresentationVideoLoader {
 final class PresentationVideoBackgroundView: NSView {
     var onUnavailable: (() -> Void)?
 
-    private let playerLayer = AVPlayerLayer()
+    private var playerLayer: AVPlayerLayer?
     private var player: AVQueuePlayer?
     private var looper: AVPlayerLooper?
     private var statusObservation: NSKeyValueObservation?
@@ -50,21 +50,44 @@ final class PresentationVideoBackgroundView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = true
-        playerLayer.videoGravity = .resizeAspectFill
-        layer?.addSublayer(playerLayer)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// 没有视频时不要创建 AVPlayerLayer：它会建立 FigVideoReceiver 和整屏
+    /// surface，白白增加起幕成本。只有真正配置视频时才挂上去。
+    private func ensurePlayerLayer() -> AVPlayerLayer {
+        if let playerLayer {
+            attachPlayerLayerIfNeeded(playerLayer)
+            return playerLayer
+        }
+        let layer = AVPlayerLayer()
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = bounds
+        layer.contentsScale = window?.backingScaleFactor ?? 1
+        playerLayer = layer
+        attachPlayerLayerIfNeeded(layer)
+        return layer
+    }
+
+    private func attachPlayerLayerIfNeeded(_ playerLayer: AVPlayerLayer) {
+        guard playerLayer.superlayer == nil, let host = layer else { return }
+        host.addSublayer(playerLayer)
+        playerLayer.frame = bounds
+    }
+
     override func layout() {
         super.layout()
-        playerLayer.frame = bounds
+        playerLayer?.frame = bounds
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        playerLayer.contentsScale = window?.backingScaleFactor ?? 1
+        if let playerLayer {
+            attachPlayerLayerIfNeeded(playerLayer)
+            playerLayer.contentsScale = window?.backingScaleFactor ?? 1
+        }
     }
 
     /// 返回 false 表示没有可播放路径。播放失败会异步回调 `onUnavailable`，
@@ -80,7 +103,7 @@ final class PresentationVideoBackgroundView: NSView {
         player.actionAtItemEnd = .none
         player.automaticallyWaitsToMinimizeStalling = false
         let looper = AVPlayerLooper(player: player, templateItem: item)
-        playerLayer.player = player
+        ensurePlayerLayer().player = player
         self.player = player
         self.looper = looper
         videoPath = path
@@ -107,7 +130,9 @@ final class PresentationVideoBackgroundView: NSView {
 
     func clear() {
         statusObservation = nil
-        playerLayer.player = nil
+        playerLayer?.player = nil
+        playerLayer?.removeFromSuperlayer()
+        playerLayer = nil
         player?.pause()
         player = nil
         looper = nil

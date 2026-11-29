@@ -466,10 +466,16 @@ public final class PresentationCanvasView: NSView {
         ambientBackdrop.isHidden = !hasAmbient
         defaultBackdrop.isHidden = hasImage || hasVideo || hasAmbient
             || !usesDefaultBackdrop
-        defaultBackdrop.needsDisplay = true
+        // 隐藏的渐变层不要标脏：否则仍会为整屏生成用不到的 backing store。
+        if !defaultBackdrop.isHidden {
+            defaultBackdrop.needsDisplay = true
+        }
         // 纯色幕布不需要为图片准备的上暗下亮渐变，否则幕布颜色会被改写。
         shade.isHidden = !(hasImage || hasVideo || hasAmbient
             || usesDefaultBackdrop)
+        if !shade.isHidden {
+            shade.needsDisplay = true
+        }
     }
 
     private func applyLayout() {
@@ -813,17 +819,66 @@ public final class PresentationCanvasView: NSView {
 /// 没有自定义背景图时的内置背景：深色渐变、低饱和暖光和暗角，
 /// 只负责托住时钟，不抢走文字。
 private final class PresentationDefaultBackdropView: NSView {
-    override var isOpaque: Bool { true }
+    private var cachedImage: CGImage?
+    private var cachedSize: CGSize = .zero
+    private var cachedScale: CGFloat = 0
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard bounds.width > 0,
-              bounds.height > 0,
-              let context = NSGraphicsContext.current?.cgContext else {
+    override var isOpaque: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.magnificationFilter = .linear
+        layer?.isOpaque = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        cachedImage = nil
+        needsDisplay = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard newSize != cachedSize else { return }
+        cachedImage = nil
+        needsDisplay = true
+    }
+
+    /// 把缓存图直接交给图层做 GPU 合成，避免再为整屏生成 CPU backing store。
+    override func updateLayer() {
+        guard let layer else { return }
+        let scale = window?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor
+            ?? 2
+        if cachedImage == nil || cachedSize != bounds.size || cachedScale != scale {
+            let size = bounds.size
+            cachedImage = PresentationGradientRasterizer.image(
+                size: size,
+                scale: scale
+            ) { rect in
+                Self.drawBackdrop(in: rect)
+            }
+            cachedSize = size
+            cachedScale = scale
+        }
+        layer.contents = cachedImage
+        layer.contentsGravity = .resize
+        layer.magnificationFilter = .linear
+    }
+
+    /// 实际绘制仍在点坐标系里完成；调用方负责提供位图或视图的图形上下文。
+    private static func drawBackdrop(in bounds: CGRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else {
             return
         }
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
             ?? CGColorSpaceCreateDeviceRGB()
-        let bounds = self.bounds
 
         // 基底：上方近黑蓝，下方略带暖意的石墨色。
         let base = CGGradient(
@@ -845,14 +900,14 @@ private final class PresentationDefaultBackdropView: NSView {
         }
 
         // 左下暖光，呼应铜色品牌；右上冷光做平衡。
-        drawGlow(
+        Self.drawGlow(
             in: context,
             colorSpace: colorSpace,
             center: CGPoint(x: bounds.width * 0.2, y: bounds.height * 0.08),
             radius: max(bounds.width, bounds.height) * 0.62,
             color: NSColor(srgbRed: 0.84, green: 0.58, blue: 0.34, alpha: 0.17)
         )
-        drawGlow(
+        Self.drawGlow(
             in: context,
             colorSpace: colorSpace,
             center: CGPoint(x: bounds.width * 0.84, y: bounds.height * 0.92),
@@ -884,11 +939,11 @@ private final class PresentationDefaultBackdropView: NSView {
         }
     }
 
-    private func drawGlow(in context: CGContext,
-                          colorSpace: CGColorSpace,
-                          center: CGPoint,
-                          radius: CGFloat,
-                          color: NSColor) {
+    private static func drawGlow(in context: CGContext,
+                                 colorSpace: CGColorSpace,
+                                 center: CGPoint,
+                                 radius: CGFloat,
+                                 color: NSColor) {
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
@@ -991,23 +1046,68 @@ private final class PresentationKeycapView: NSView {
 }
 
 private final class PresentationShadeView: NSView {
+    private var cachedImage: CGImage?
+    private var cachedSize: CGSize = .zero
+    private var cachedScale: CGFloat = 0
+
     var dimOpacity: CGFloat = 0 {
         didSet { needsDisplay = true }
     }
 
     override var isOpaque: Bool { false }
+    override var wantsUpdateLayer: Bool { true }
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        if dimOpacity > 0 {
-            NSColor.black.withAlphaComponent(dimOpacity).setFill()
-            bounds.fill()
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.magnificationFilter = .linear
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        cachedImage = nil
+        needsDisplay = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard newSize != cachedSize else { return }
+        cachedImage = nil
+        needsDisplay = true
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        let scale = window?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor
+            ?? 2
+        if cachedImage == nil || cachedSize != bounds.size || cachedScale != scale {
+            let size = bounds.size
+            cachedImage = PresentationGradientRasterizer.image(
+                size: size,
+                scale: scale
+            ) { rect in
+                Self.drawShade(in: rect)
+            }
+            cachedSize = size
+            cachedScale = scale
         }
-        let gradient = NSGradient(
+        layer.contents = cachedImage
+        layer.contentsGravity = .resize
+        layer.magnificationFilter = .linear
+        layer.backgroundColor = NSColor.black
+            .withAlphaComponent(dimOpacity).cgColor
+    }
+
+    private static func drawShade(in bounds: CGRect) {
+        NSGradient(
             starting: NSColor.black.withAlphaComponent(0.08),
             ending: NSColor.black.withAlphaComponent(0.46)
-        )
-        gradient?.draw(in: bounds, angle: -90)
+        )?.draw(in: bounds, angle: -90)
     }
 }
 
