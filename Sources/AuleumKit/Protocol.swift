@@ -23,8 +23,6 @@ public struct ControlRequest: Codable {
     public var minutes: Int?
     /// 场景预设标识，见 AuleumScene.rawValue。
     public var scene: String?
-    /// 幕帘上的动态进度消息；空字符串表示清除。
-    public var text: String?
     /// 远程兼容模式动作：on / off / auto / status。
     public var remote: String?
 
@@ -32,7 +30,7 @@ public struct ControlRequest: Codable {
                 duration: Double? = nil,
                 cursor: Bool? = nil, region: String? = nil, allDisplays: Bool? = nil,
                 fps: Int? = nil, bitrate: Int? = nil, client: String? = nil,
-                minutes: Int? = nil, scene: String? = nil, text: String? = nil,
+                minutes: Int? = nil, scene: String? = nil,
                 remote: String? = nil) {
         self.cmd = cmd
         self.out = out
@@ -47,7 +45,6 @@ public struct ControlRequest: Codable {
         self.client = client
         self.minutes = minutes
         self.scene = scene
-        self.text = text
         self.remote = remote
     }
 }

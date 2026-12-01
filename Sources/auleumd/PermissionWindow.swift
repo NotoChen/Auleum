@@ -398,7 +398,12 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
         guard let window else { return }
         if let settingsFrame = systemSettingsFrame() {
             guard settingsFrame != lastSettingsFrame || !hasPositioned else { return }
-            let visible = screen(containing: settingsFrame).visibleFrame
+            guard let targetScreen = screen(containing: settingsFrame) else {
+                AuleumWindowChrome.centerOnActiveScreen(window)
+                hasPositioned = true
+                return
+            }
+            let visible = targetScreen.visibleFrame
             let size = window.frame.size
             let gap: CGFloat = 18
             var x = settingsFrame.maxX + gap
@@ -491,10 +496,10 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
         )
     }
 
-    private func screen(containing frame: NSRect) -> NSScreen {
+    private func screen(containing frame: NSRect) -> NSScreen? {
         NSScreen.screens.first(where: { $0.frame.intersects(frame) })
             ?? NSScreen.main
-            ?? NSScreen.screens[0]
+            ?? NSScreen.screens.first
     }
 
     @objc private func openNext() {

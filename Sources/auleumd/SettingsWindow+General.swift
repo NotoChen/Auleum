@@ -40,7 +40,6 @@ extension SettingsWindowController {
             remoteAutoSwitch,
             launchAtLoginSwitch,
             clamshellSwitch,
-            presentationSwitch,
         ] {
             control.controlSize = .small
             control.translatesAutoresizingMaskIntoConstraints = false
@@ -66,7 +65,7 @@ extension SettingsWindowController {
             ),
             AuleumSettingRow(
                 title: "幕帘颜色",
-                detail: "输出层幕帘和纯色展示底色；图片和默认渐变优先。",
+                detail: "输出层 gamma 幕帘的纯色；人眼只能看到这个颜色。",
                 control: colorControls
             ),
             AuleumSettingRow(
@@ -129,5 +128,14 @@ extension SettingsWindowController {
         pin(noteRow, to: noteCard.contentView)
 
         return page(views: [mainCard, noteCard], spacing: AuleumTheme.sectionSpacing)
+    }
+
+    @objc func colorChanged() {
+        updateDirtyState()
+    }
+
+    @objc func resetColor() {
+        colorWell.color = .black
+        updateDirtyState()
     }
 }

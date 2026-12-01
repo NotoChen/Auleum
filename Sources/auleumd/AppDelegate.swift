@@ -6,8 +6,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - 运行状态
 
     var shield: Shield!
-    var presentation: PresentationOverlay!
-    let presentationPreview = PresentationPreviewSession()
     var inputGuard: InputGuard!
     var auth: AuthGate!
     var authCard: AuthCard?
@@ -33,10 +31,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var protectionPrompted = false
     var sessionTrigger: AuleumTrigger = .manual
     var sessionScene: AuleumScene?
-    var sessionSceneProfile: AuleumSceneProfile?
-    var sessionPresentationEnabled = false
-    var sessionMessageOverride: String?
-    var didShowReturnHint = false
     var automationTimer: Timer?
     var idleTriggerArmed = true
     var scheduleWasInside = false
@@ -58,7 +52,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var permissionGuide: PermissionGuideController?
     var settingsWindow: SettingsWindowController?
     var onboardingWindow: OnboardingWindowController?
-    var presentationTimer: Timer?
     var singleInstance: SingleInstance?
     var controlServerReady = false
     var didTeardown = false
@@ -67,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var sessionAuthFailures = 0
     var activeRecordingStartedAt: Date?
     var activeRecordingClient: String?
+    /// 关闭开机自启后等待一次安全退出，让 launchd 卸载当前 job。
+    var pendingManagedAgentTermination = false
 
     var veilOn: Bool { state.isOn }
     var authPending: Bool { state.isAuthenticating }
@@ -105,9 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         shield = Shield()
-        presentation = PresentationOverlay()
         shield.hidesCursor = config.hideCursorDuringVeil
-        presentation.hidesCursor = config.hideCursorDuringVeil
         shield.backgroundColor = AuleumColor(hex: config.veilColor) ?? .black
         shield.onUnavailable = { [weak self] message in
             self?.handleShieldFailure(message)
@@ -125,9 +118,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputGuard.onCancelAuthentication = { [weak self] in self?.cancelAuthentication() }
         inputGuard.onTapUnavailable = { [weak self] in
             self?.handleHealthFailure("输入拦截 tap 已失效")
-        }
-        inputGuard.onPhysicalInteraction = { [weak self] in
-            self?.handleReturnHint()
         }
         inputGuard.remoteProcessLookup = { [weak self] pid in
             self?.remoteRegistry.snapshot().isRemote(pid) ?? false
@@ -169,7 +159,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return self.state.isOn
                 || self.state.isAuthenticating
                 || self.recorder.isRecording
-                || self.presentationPreview.isActive
         }
         updates.isAutoCheckEnabled = { [weak self] in
             self?.config.automaticUpdateChecksEnabled ?? true
@@ -191,7 +180,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusItem()
         refreshRemoteMode()
-        prewarmPresentationBackground()
         setupSignalHandling()
         setupHealthWatchdog()
         globalHotkey = GlobalHotkey(
@@ -333,10 +321,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         auth?.cancel()
         authCard?.close()
         authCard = nil
-        stopPresentationTimer()
-        presentationPreview.stop(notify: false)
-        presentation?.close()
         permissionGuide?.stop()
+        // 进程退出前把录制收尾成可播放的分片，避免留下无主的 writer 和损坏文件。
+        recorder?.abandon()
         if state.isOn {
             turnOff(reason: "daemon_exit")
         }

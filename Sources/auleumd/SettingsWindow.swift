@@ -4,11 +4,16 @@ import AuleumKit
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var onSave: ((AuleumConfig) -> Void)?
     var onOpenPermissions: (() -> Void)?
-    var onPreviewPresentation: ((PresentationPreviewConfiguration) -> Void)?
     var onAudit: ((String, [String: Any]) -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onInstallUpdate: (() -> Void)?
     var onOpenUpdateRelease: (() -> Void)?
+    /// 关闭开机自启、且当前进程正被 launchd 托管：需要上层在安全时机
+    /// 正常退出，launchd 才会真正卸载这个 job。
+    var onDisableLaunchAtLogin: (() -> Void)?
+    /// 录制快捷键的开始/结束：期间必须暂停全局和场景快捷键，
+    /// 否则按下的组合会被 CGEventTap 消费，甚至直接起幕。
+    var onHotkeyRecordingChanged: ((Bool) -> Void)?
 
     var config: AuleumConfig
     var selectedPage: SettingsPage = .general
@@ -20,12 +25,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var hasLoadedValues = false
     var hasAccessibility = Permissions.hasAccessibility()
     var hasScreenRecording = Permissions.hasScreenRecording()
-    var presentationImagePath = ""
-    var presentationVideoPath = ""
-    var presentationAmbientStyle: PresentationAmbientStyle = .off
-    var draftCustomLayout = PresentationCustomLayout.default
-    var presentationPreviewHeight: NSLayoutConstraint?
-    var scenePreviewHeight: NSLayoutConstraint?
 
     let headerTitle = NSTextField(labelWithString: "")
     let headerPill = AuleumStatusPillView(text: "未完成", color: AuleumTheme.danger)
@@ -133,110 +132,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         range: 0...1440,
         decimalPlaces: 0
     )
-    let scenePresentationPopup = NSPopUpButton()
-    let sceneClockPopup = NSPopUpButton()
-    let sceneImageLabel = NSTextField(labelWithString: "跟随全局背景")
-    let sceneImageButton = AuleumButton(
-        title: "选择图片…",
-        style: .secondary,
-        target: nil,
-        action: nil
-    )
-    let sceneImageClearButton = AuleumButton(
-        title: "跟随全局",
-        style: .secondary,
-        target: nil,
-        action: nil
-    )
-    let sceneMessageField = NSTextField()
-    let sceneReturnSwitch = NSSwitch()
-    let sceneMainRolePopup = NSPopUpButton()
-    let sceneSecondaryRolePopup = NSPopUpButton()
-    let scenePreview = AuleumPresentationPreviewView()
     var weekdayButtons: [NSButton] = []
-    let presentationSwitch = NSSwitch()
-    let presentationImageLabel = NSTextField(labelWithString: "纯色背景")
-    let presentationVideoLabel = NSTextField(labelWithString: "未选择")
-    let presentationPreview = AuleumPresentationPreviewView()
-    let clockStylePicker = ClockStylePickerView()
-    let presentationLayoutControl = NSSegmentedControl()
-    let presentationComponentControl = NSSegmentedControl()
-    let presentationAmbientControl = NSSegmentedControl()
-    let defaultBackdropSwitch = NSSwitch()
-    let presentationSecondsSwitch = NSSwitch()
-    let presentationLunarSwitch = NSSwitch()
-    let presentationElapsedSwitch = NSSwitch()
-    let mainRolePopup = NSPopUpButton()
-    let secondaryRolePopup = NSPopUpButton()
-    let focusXField = AuleumSliderField(
-        minimum: 0,
-        maximum: 1,
-        value: 0.5,
-        width: 180,
-        sliderWidth: 122,
-        formatter: { String(format: "%.0f%%", $0 * 100) }
-    )
-    let focusYField = AuleumSliderField(
-        minimum: 0,
-        maximum: 1,
-        value: 0.5,
-        width: 180,
-        sliderWidth: 122,
-        formatter: { String(format: "%.0f%%", $0 * 100) }
-    )
-    let zoomField = AuleumSliderField(
-        minimum: 1,
-        maximum: 2,
-        value: 1,
-        width: 180,
-        sliderWidth: 122,
-        formatter: { String(format: "%.2f×", $0) }
-    )
-    let dimField = AuleumSliderField(
-        minimum: 0,
-        maximum: 0.8,
-        value: 0,
-        width: 180,
-        sliderWidth: 122,
-        formatter: { String(format: "%.0f%%", $0 * 100) }
-    )
-    let previewPresentationButton = AuleumButton(
-        title: "全屏试看",
-        symbol: "play.rectangle.fill",
-        style: .primary,
-        target: nil,
-        action: nil
-    )
-    let presentationImageButton = AuleumButton(
-        title: "选择图片…",
-        style: .secondary,
-        target: nil,
-        action: nil
-    )
-    let presentationClearButton = AuleumButton(
-        title: "清除",
-        style: .secondary,
-        target: nil,
-        action: nil
-    )
-    let presentationVideoButton = AuleumButton(
-        title: "选择视频…",
-        style: .secondary,
-        target: nil,
-        action: nil
-    )
-    let presentationVideoClearButton = AuleumButton(
-        title: "清除",
-        style: .secondary,
-        target: nil,
-        action: nil
-    )
-    let customLayoutResetButton = AuleumButton(
-        title: "重置位置",
-        style: .secondary,
-        target: nil,
-        action: nil
-    )
     let accessibilityRow = PermissionStateRowView(
         symbol: "keyboard",
         title: "设备控制和数据访问",
@@ -300,7 +196,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func show() {
-        if !hasLoadedValues {
+        // 没有未保存修改时重新读取一次配置：设置可能在别处（控制面、
+        // 场景保存、自启变更）被改过，旧值会让页面显示与实际不一致。
+        if !hasLoadedValues || !hasUnsavedChanges {
             loadValues()
             hasLoadedValues = true
         }
@@ -313,10 +211,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        presentationPreview.setVideoPlayback(
-            active: selectedPage == .presentation
-        )
-        scenePreview.setVideoPlayback(active: selectedPage == .scenes)
     }
 
     func hide() {
@@ -425,11 +319,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             detail.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
 
+        for recorder in [hotkeyButton, sceneHotkeyButton] {
+            recorder.onRecordingStateChange = { [weak self] _ in
+                guard let self else { return }
+                self.onHotkeyRecordingChanged?(
+                    self.hotkeyButton.isRecording
+                        || self.sceneHotkeyButton.isRecording
+                )
+            }
+        }
         pages = [
             .general: makeGeneralPage(),
             .automation: makeAutomationPage(),
             .scenes: makeScenesPage(),
-            .presentation: makePresentationPage(),
             .updates: makeUpdatesPage(),
             .permissions: makePermissionPage(),
             .diagnostics: makeDiagnosticsPage(),
@@ -612,8 +514,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         ])
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        presentationPreview.setVideoPlayback(active: page == .presentation)
-        scenePreview.setVideoPlayback(active: page == .scenes)
     }
 
     static var version: String {

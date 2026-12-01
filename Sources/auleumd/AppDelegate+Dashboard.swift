@@ -26,10 +26,8 @@ extension AppDelegate {
                             ($0, $0.defaultProtectionMinutes)
                         }
                     ),
-                    scenePresentationLabels: [:],
                     sceneHotkeys: [:],
                     protectionRemaining: nil,
-                    presentationLabel: "黑幕",
                     hasAccessibility: false,
                     hasScreenRecording: false,
                     version: "dev"
@@ -192,7 +190,6 @@ extension AppDelegate {
             "deadline": ISO8601DateFormatter().string(from: deadline),
             "trigger": sessionTrigger.rawValue,
         ])
-        presentation?.update(status: presentationStatus())
         updateStatusItem()
     }
 
@@ -204,21 +201,7 @@ extension AppDelegate {
         protectionPrompted = false
         sessionProtectionMinutes = 0
         audit.write("protection_cleared", ["reason": "dashboard_unlimited"])
-        presentation?.update(status: presentationStatus())
         updateStatusItem()
-    }
-
-    func handleReturnHint() {
-        guard state == .active,
-              presentation?.isActive == true,
-              !didShowReturnHint,
-              let startedAt = sessionStartedAt,
-              Date().timeIntervalSince(startedAt) >= 60 else {
-            return
-        }
-        didShowReturnHint = true
-        presentation.showReturnHint("双击或长按 Esc，再用 Touch ID 解锁")
-        audit.write("return_hint_shown", [:])
     }
 
     func dashboardSnapshot() -> DashboardSnapshot {
@@ -240,11 +223,6 @@ extension AppDelegate {
                     ($0, config.protectionMinutes(for: $0))
                 }
             ),
-            scenePresentationLabels: Dictionary(
-                uniqueKeysWithValues: AuleumScene.allCases.map {
-                    ($0, scenePresentationLabel($0))
-                }
-            ),
             sceneHotkeys: Dictionary(
                 uniqueKeysWithValues: AuleumScene.allCases.map {
                     ($0, config.sceneHotkey(for: $0).displayString)
@@ -253,7 +231,6 @@ extension AppDelegate {
             protectionRemaining: protectionDeadline.map { _ in
                 elapsedText(TimeInterval(protectionRemainingSeconds()))
             },
-            presentationLabel: dashboardPresentationLabel(),
             hasAccessibility: Permissions.hasAccessibility(),
             hasScreenRecording: Permissions.hasScreenRecording(),
             version: version,
@@ -271,37 +248,11 @@ extension AppDelegate {
         toggleRemoteModeOverride()
     }
 
-    func dashboardPresentationLabel() -> String {
-        guard config.presentationModeEnabled else { return "黑幕" }
-        let screens = ScreenInventory.current()
-        guard !screens.isEmpty else { return "黑幕" }
-        let presentationCount = screens.filter {
-            config.displayRole(isMain: $0.isMain) == .presentation
-        }.count
-        if presentationCount == 0 { return "黑幕" }
-        if presentationCount == screens.count { return "时钟" }
-        return "混合"
-    }
-
-    func scenePresentationLabel(_ scene: AuleumScene) -> String {
-        guard config.presentationModeEnabled else { return "黑幕" }
-        let profile = config.sceneProfile(for: scene)
-        guard profile.usesPresentation else { return "黑幕" }
-        let screens = ScreenInventory.current()
-        guard !screens.isEmpty else { return "黑幕" }
-        let count = screens.filter {
-            config.displayRole(for: scene, isMain: $0.isMain) == .presentation
-        }.count
-        if count == 0 { return "黑幕" }
-        if count == screens.count { return profile.message.isEmpty ? "展示" : profile.message }
-        return "混合"
-    }
-
     func handleHotkey() {
         if state == .active {
-            // Carbon 热键拿不到事件来源，无法区分本机与远控；按非输入来源
-            // 处理，沿用“远控模式 + 密码兜底时优先密码”的规则。
-            requestExit(trigger: .hotkey)
+            // 全局快捷键只接受本机物理 HID 来源；按物理输入处理，
+            // 让退出验证优先 Touch ID。
+            requestExit(trigger: .hotkey, inputOrigin: .physical)
             return
         }
         guard state == .idle else { return }
@@ -345,6 +296,25 @@ extension AppDelegate {
     }
 
     func presentError(_ message: String, title: String = "幕帘没能开启") {
+        // 幕帘开着时弹模态框会被遮挡层盖住，还阻塞主线程上的保障逻辑；
+        // 改为记录审计和日志，用声音提示用户。
+        if veilOn {
+            audit.write("ui_error", ["title": title, "message": message])
+            NSLog("Auleum: %@ — %@", title, message)
+            NSSound.beep()
+            return
+        }
+        // 已经有模态框时不能再开一个：嵌套 runModal 会把界面卡在两层循环里。
+        if NSApp.modalWindow != nil {
+            NSSound.beep()
+            NSLog("Auleum: %@ — %@", title, message)
+            audit.write("ui_error", [
+                "title": title,
+                "message": message,
+                "modal": true,
+            ])
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = title

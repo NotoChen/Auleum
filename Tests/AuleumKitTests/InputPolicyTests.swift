@@ -257,7 +257,7 @@ struct InputPolicyTests {
         ) == .block)
     }
 
-    @Test("Remote sources can start exit gestures only in remote mode")
+    @Test("Exit gestures depend on input origin and remote mode")
     func exitGestureOrigins() {
         #expect(InputPolicy.canTriggerExitGesture(
             origin: .physical,
@@ -287,7 +287,13 @@ struct InputPolicyTests {
             origin: .deniedProcess,
             remoteMode: true
         ))
-        #expect(!InputPolicy.canTriggerExitGesture(
+        // Karabiner/pqrs 重映射的是本机物理键盘：允许发起退出验证，
+        // 但仍需通过 Touch ID/密码，不能绕过验证直接撤幕。
+        #expect(InputPolicy.canTriggerExitGesture(
+            origin: .deniedVirtualDevice,
+            remoteMode: false
+        ))
+        #expect(InputPolicy.canTriggerExitGesture(
             origin: .deniedVirtualDevice,
             remoteMode: true
         ))

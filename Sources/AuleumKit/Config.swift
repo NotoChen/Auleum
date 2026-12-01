@@ -23,40 +23,6 @@ public struct AuleumConfig: Codable, Equatable {
     public var sceneHotkeys: [String: SceneHotkey]
     /// 首次使用说明是否已经显示过。
     public var hasShownOnboarding: Bool
-    /// 展示模式：用窗口显示背景图/时钟；关闭时改用 gamma 输出层幕帘。默认开启。
-    /// 开启后只承诺常规 ScreenCaptureKit 采集看不到窗口。
-    public var presentationModeEnabled: Bool
-    /// 展示模式自定义背景图路径；空字符串时按默认渐变或幕帘底色显示。
-    public var presentationImagePath: String
-    /// 展示模式循环视频背景；非空且可播放时优先于图片。视频始终静音。
-    public var presentationVideoPath: String
-    /// 没有图片/视频时的内置动态背景：off / aurora / ember。
-    public var presentationAmbientStyle: String
-    /// 展示模式时钟样式：digital / analog / editorial。
-    public var presentationClockStyle: String
-    /// 展示模式版式：centered / corner / minimal / custom。
-    public var presentationLayout: String
-    /// 自由排版时三个组件的归一化位置。
-    public var presentationCustomLayout: PresentationCustomLayout
-    /// 组件底板：auto / glass / clear。
-    public var presentationComponentBackground: String
-    /// 没有自定义背景图时是否使用内置深色渐变。
-    public var presentationDefaultBackdrop: Bool
-    /// 展示时钟里的秒、农历和计时徽标。
-    public var presentationShowSeconds: Bool
-    public var presentationShowLunar: Bool
-    public var presentationShowElapsed: Bool
-    /// 展示模式主屏角色：black / presentation。
-    public var mainDisplayRole: String
-    /// 展示模式副屏角色：black / presentation。
-    public var secondaryDisplayRole: String
-    /// 背景图焦点，0...1，默认居中。
-    public var presentationFocusX: Double
-    public var presentationFocusY: Double
-    /// 背景图放大倍数，1...2。
-    public var presentationZoom: Double
-    /// 额外暗化，0...0.8。
-    public var presentationDim: Double
     /// 空闲多久后自动起幕。
     public var idleAutoVeilEnabled: Bool
     public var idleAutoVeilSeconds: Double
@@ -94,30 +60,6 @@ public struct AuleumConfig: Codable, Equatable {
                 hotkeyModifiers: UInt64 = HotkeyPolicy.modifiers.rawValue,
                 sceneHotkeys: [String: SceneHotkey] = [:],
                 hasShownOnboarding: Bool = false,
-                presentationModeEnabled: Bool = true,
-                presentationImagePath: String = "",
-                presentationVideoPath: String = "",
-                presentationAmbientStyle: String =
-                    PresentationAmbientStyle.off.rawValue,
-                presentationClockStyle: String =
-                    PresentationClockStyle.digital.rawValue,
-                presentationLayout: String =
-                    PresentationLayout.centered.rawValue,
-                presentationCustomLayout: PresentationCustomLayout = .default,
-                presentationComponentBackground: String =
-                    PresentationComponentBackground.auto.rawValue,
-                presentationDefaultBackdrop: Bool = true,
-                presentationShowSeconds: Bool = true,
-                presentationShowLunar: Bool = true,
-                presentationShowElapsed: Bool = true,
-                mainDisplayRole: String =
-                    AuleumDisplayRole.presentation.rawValue,
-                secondaryDisplayRole: String =
-                    AuleumDisplayRole.presentation.rawValue,
-                presentationFocusX: Double = 0.5,
-                presentationFocusY: Double = 0.5,
-                presentationZoom: Double = 1,
-                presentationDim: Double = 0,
                 idleAutoVeilEnabled: Bool = false,
                 idleAutoVeilSeconds: Double = 600,
                 scheduleEnabled: Bool = false,
@@ -142,36 +84,6 @@ public struct AuleumConfig: Codable, Equatable {
         self.hotkeyModifiers = hotkeyModifiers
         self.sceneHotkeys = Self.sanitizeSceneHotkeys(sceneHotkeys)
         self.hasShownOnboarding = hasShownOnboarding
-        self.presentationModeEnabled = presentationModeEnabled
-        self.presentationImagePath = presentationImagePath
-        self.presentationVideoPath = presentationVideoPath
-        self.presentationAmbientStyle = PresentationAmbientStyle
-            .storedValue(presentationAmbientStyle)
-            .rawValue
-        self.presentationClockStyle = PresentationClockStyle
-            .storedValue(presentationClockStyle)
-            .rawValue
-        self.presentationLayout = PresentationLayout
-            .storedValue(presentationLayout)
-            .rawValue
-        self.presentationCustomLayout = presentationCustomLayout.sanitized()
-        self.presentationComponentBackground = PresentationComponentBackground
-            .storedValue(presentationComponentBackground)
-            .rawValue
-        self.presentationDefaultBackdrop = presentationDefaultBackdrop
-        self.presentationShowSeconds = presentationShowSeconds
-        self.presentationShowLunar = presentationShowLunar
-        self.presentationShowElapsed = presentationShowElapsed
-        self.mainDisplayRole = AuleumDisplayRole
-            .storedValue(mainDisplayRole)
-            .rawValue
-        self.secondaryDisplayRole = AuleumDisplayRole
-            .storedValue(secondaryDisplayRole)
-            .rawValue
-        self.presentationFocusX = Self.clamp(presentationFocusX, 0...1, fallback: 0.5)
-        self.presentationFocusY = Self.clamp(presentationFocusY, 0...1, fallback: 0.5)
-        self.presentationZoom = Self.clamp(presentationZoom, 1...2, fallback: 1)
-        self.presentationDim = Self.clamp(presentationDim, 0...0.8, fallback: 0)
         self.idleAutoVeilEnabled = idleAutoVeilEnabled
         self.idleAutoVeilSeconds = Self.clamp(
             idleAutoVeilSeconds,
@@ -198,15 +110,6 @@ public struct AuleumConfig: Codable, Equatable {
         case hotkeyKeyCode, hotkeyModifiers
         case sceneHotkeys
         case hasShownOnboarding
-        case presentationModeEnabled, presentationImagePath, presentationClockStyle
-        case presentationVideoPath, presentationAmbientStyle
-        case presentationLayout, presentationCustomLayout
-        case presentationComponentBackground
-        case presentationDefaultBackdrop
-        case presentationShowSeconds, presentationShowLunar
-        case presentationShowElapsed
-        case mainDisplayRole, secondaryDisplayRole
-        case presentationFocusX, presentationFocusY, presentationZoom, presentationDim
         case idleAutoVeilEnabled, idleAutoVeilSeconds
         case scheduleEnabled, scheduleStartMinutes, scheduleEndMinutes
         case scheduleWeekdays, scheduleAutoExit
@@ -280,113 +183,6 @@ public struct AuleumConfig: Codable, Equatable {
             Bool.self,
             forKey: .hasShownOnboarding
         )) ?? false
-        presentationModeEnabled = (try? c.decodeIfPresent(
-            Bool.self,
-            forKey: .presentationModeEnabled
-        )) ?? true
-        let path = (try? c.decodeIfPresent(
-            String.self,
-            forKey: .presentationImagePath
-        )) ?? ""
-        presentationImagePath = path.count <= 4096 ? path : ""
-        let videoPath = (try? c.decodeIfPresent(
-            String.self,
-            forKey: .presentationVideoPath
-        )) ?? ""
-        presentationVideoPath = videoPath.count <= 4096 ? videoPath : ""
-        presentationAmbientStyle = PresentationAmbientStyle.storedValue(
-            (try? c.decodeIfPresent(
-                String.self,
-                forKey: .presentationAmbientStyle
-            )) ?? ""
-        ).rawValue
-        let style = (try? c.decodeIfPresent(
-            String.self,
-            forKey: .presentationClockStyle
-        )) ?? PresentationClockStyle.digital.rawValue
-        presentationClockStyle = PresentationClockStyle
-            .storedValue(style)
-            .rawValue
-        presentationLayout = PresentationLayout.storedValue(
-            (try? c.decodeIfPresent(
-                String.self,
-                forKey: .presentationLayout
-            )) ?? ""
-        ).rawValue
-        presentationCustomLayout = (
-            try? c.decode(
-                PresentationCustomLayout.self,
-                forKey: .presentationCustomLayout
-            )
-        )?.sanitized() ?? .default
-        presentationComponentBackground = PresentationComponentBackground
-            .storedValue(
-                (try? c.decodeIfPresent(
-                    String.self,
-                    forKey: .presentationComponentBackground
-                )) ?? ""
-            )
-            .rawValue
-        presentationDefaultBackdrop = (try? c.decodeIfPresent(
-            Bool.self,
-            forKey: .presentationDefaultBackdrop
-        )) ?? true
-        presentationShowSeconds = (try? c.decodeIfPresent(
-            Bool.self,
-            forKey: .presentationShowSeconds
-        )) ?? true
-        presentationShowLunar = (try? c.decodeIfPresent(
-            Bool.self,
-            forKey: .presentationShowLunar
-        )) ?? true
-        presentationShowElapsed = (try? c.decodeIfPresent(
-            Bool.self,
-            forKey: .presentationShowElapsed
-        )) ?? true
-        mainDisplayRole = AuleumDisplayRole.storedValue(
-            (try? c.decodeIfPresent(
-                String.self,
-                forKey: .mainDisplayRole
-            )) ?? ""
-        ).rawValue
-        secondaryDisplayRole = AuleumDisplayRole.storedValue(
-            (try? c.decodeIfPresent(
-                String.self,
-                forKey: .secondaryDisplayRole
-            )) ?? ""
-        ).rawValue
-        presentationFocusX = Self.clamp(
-            (try? c.decodeIfPresent(
-                Double.self,
-                forKey: .presentationFocusX
-            )) ?? 0.5,
-            0...1,
-            fallback: 0.5
-        )
-        presentationFocusY = Self.clamp(
-            (try? c.decodeIfPresent(
-                Double.self,
-                forKey: .presentationFocusY
-            )) ?? 0.5,
-            0...1,
-            fallback: 0.5
-        )
-        presentationZoom = Self.clamp(
-            (try? c.decodeIfPresent(
-                Double.self,
-                forKey: .presentationZoom
-            )) ?? 1,
-            1...2,
-            fallback: 1
-        )
-        presentationDim = Self.clamp(
-            (try? c.decodeIfPresent(
-                Double.self,
-                forKey: .presentationDim
-            )) ?? 0,
-            0...0.8,
-            fallback: 0
-        )
         idleAutoVeilEnabled = (try? c.decodeIfPresent(
             Bool.self,
             forKey: .idleAutoVeilEnabled
@@ -465,29 +261,6 @@ public struct AuleumConfig: Codable, Equatable {
             Bool.self,
             forKey: .remoteAutoDetectEnabled
         )) ?? true
-    }
-
-    public func displayRole(isMain: Bool) -> AuleumDisplayRole {
-        guard presentationModeEnabled else { return .black }
-        return AuleumDisplayRole.storedValue(
-            isMain ? mainDisplayRole : secondaryDisplayRole
-        )
-    }
-
-    /// 场景可以覆盖主/副屏角色；未覆盖时沿用全局配置。
-    public func displayRole(for scene: AuleumScene?,
-                            isMain: Bool) -> AuleumDisplayRole {
-        guard presentationModeEnabled else { return .black }
-        if let scene {
-            let profile = sceneProfile(for: scene)
-            let raw = isMain
-                ? profile.mainDisplayRole
-                : profile.secondaryDisplayRole
-            if let raw, let role = AuleumDisplayRole(rawValue: raw) {
-                return role
-            }
-        }
-        return displayRole(isMain: isMain)
     }
 
     public func sceneProfile(for scene: AuleumScene) -> AuleumSceneProfile {

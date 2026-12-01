@@ -175,9 +175,14 @@ final class DisplayBlackout {
     private func restore(_ displayID: CGDirectDisplayID) {
         if let original = savedTables.removeValue(forKey: displayID) {
             if !gamma.set(original, for: displayID) {
-                gamma.restoreAll()
+                // 单屏写回失败（通常是显示器已经断开）时不能再调用全局
+                // CGDisplayRestoreColorSyncSettings：那会把其他仍在遮挡的
+                // 屏幕一起恢复，直接把桌面露出来。
+                restoredFailureCount += 1
             }
         }
         blackedDisplayIDs.remove(displayID)
     }
+
+    private(set) var restoredFailureCount = 0
 }

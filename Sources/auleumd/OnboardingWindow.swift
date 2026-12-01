@@ -46,7 +46,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         ),
         (
             "按你的方式开始使用",
-            "常用操作都在菜单栏，展示模式和自动化可以稍后在设置里调整。"
+            "常用操作都在菜单栏，场景和自动化可以稍后在设置里调整。"
         ),
     ]
 
@@ -276,8 +276,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         let human = realityPanel(
             symbol: "eye.slash.fill",
             eyebrow: "你看到的",
-            title: "展示幕帘",
-            detail: "屏幕上没有工作内容，物理输入也被拦截。",
+            title: "纯色幕帘",
+            detail: "屏幕只剩一种颜色，物理输入也被拦截。",
             accent: AuleumTheme.accent
         )
         let agent = realityPanel(
@@ -298,12 +298,12 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         let note = AuleumTheme.stack(
             [
                 AuleumTheme.label(
-                    "默认使用展示模式：屏幕上只有背景和时钟，不露出工作内容。",
+                    "幕帘写在显示器的 gamma 输出层：人眼只看到纯色，不露出工作内容。",
                     size: 10.5,
                     color: AuleumTheme.secondaryInk
                 ),
                 AuleumTheme.label(
-                    "可在设置里关闭展示模式，改用输出层 gamma 纯色幕帘。",
+                    "窗口、截图和录屏里的画面不受影响，Agent 仍能继续工作。",
                     size: 10.5,
                     color: AuleumTheme.secondaryInk
                 ),
@@ -367,9 +367,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
                 detail: "离开、会议、访客、专注四种场景，以及 30 / 60 / 120 分钟快捷保护。"
             ),
             optionRow(
-                symbol: "clock",
-                title: "展示模式",
-                detail: "自定义背景、完整日期时间、星期、农历和数字 / 表盘 / 日历三种时钟。"
+                symbol: "clock.badge.checkmark",
+                title: "场景与自动化",
+                detail: "为离开、会议、访客、专注设置独立时长，或按空闲和日程自动起幕。"
             ),
             optionRow(
                 symbol: "terminal",

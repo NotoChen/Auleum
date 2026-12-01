@@ -7,7 +7,6 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
     private var windows: [NSWindow] = []
     private var dashboard: DashboardViewController?
     private var statusItems: [NSStatusItem] = []
-    private var previewSession: PresentationPreviewSession?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if ProcessInfo.processInfo.environment["AULEUM_UI_PREVIEW_DARK"] == "1" {
@@ -30,10 +29,6 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
             showMenuBarIcons()
         case "capture-probe":
             showCaptureProbe()
-        case "presentation":
-            showPresentation()
-        case "preview-session":
-            showPreviewSession()
         default:
             let page = Int(mode.split(separator: "-").last ?? "0") ?? 0
             showSettings(page: page)
@@ -46,67 +41,11 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
 
     private func showSettings(page: Int) {
         var config = AuleumConfig.default
-        if let image = ProcessInfo.processInfo.environment[
-            "AULEUM_UI_PREVIEW_PRESENTATION_IMAGE"
-        ] {
-            config.presentationModeEnabled = true
-            config.presentationImagePath = image
-            config.presentationClockStyle = PresentationClockStyle.storedValue(
-                ProcessInfo.processInfo.environment[
-                    "AULEUM_UI_PREVIEW_CLOCK_STYLE"
-                ] ?? config.presentationClockStyle
-            ).rawValue
-            let environment = ProcessInfo.processInfo.environment
-            if let raw = environment["AULEUM_UI_PREVIEW_FOCUS_X"],
-               let value = Double(raw) {
-                config.presentationFocusX = value
-            }
-            if let raw = environment["AULEUM_UI_PREVIEW_FOCUS_Y"],
-               let value = Double(raw) {
-                config.presentationFocusY = value
-            }
-            if let raw = environment["AULEUM_UI_PREVIEW_ZOOM"],
-               let value = Double(raw) {
-                config.presentationZoom = value
-            }
-            if let raw = environment["AULEUM_UI_PREVIEW_DIM"],
-               let value = Double(raw) {
-                config.presentationDim = value
-            }
-        }
-        let previewEnvironment = ProcessInfo.processInfo.environment
-        if let video = previewEnvironment["AULEUM_UI_PREVIEW_VIDEO"] {
-            config.presentationModeEnabled = true
-            config.presentationVideoPath = video
-        }
-        if let ambient = previewEnvironment["AULEUM_UI_PREVIEW_AMBIENT"] {
-            config.presentationAmbientStyle = PresentationAmbientStyle
-                .storedValue(ambient)
-                .rawValue
-        }
-        if let raw = previewEnvironment["AULEUM_UI_PREVIEW_LAYOUT"] {
-            config.presentationLayout = raw
-        }
-        config.presentationCustomLayout = previewCustomLayout(previewEnvironment)
-        if previewEnvironment["AULEUM_UI_PREVIEW_BACKDROP"] == "0" {
-            config.presentationDefaultBackdrop = false
-        }
-        if let raw = previewEnvironment["AULEUM_UI_PREVIEW_VEIL_COLOR"],
-           let color = AuleumColor(hex: raw) {
+        if let raw = ProcessInfo.processInfo.environment[
+            "AULEUM_UI_PREVIEW_VEIL_COLOR"
+        ], let color = AuleumColor(hex: raw) {
             config.veilColor = color.hex
         }
-        config.presentationComponentBackground =
-            PresentationComponentBackground.storedValue(
-                previewEnvironment[
-                    "AULEUM_UI_PREVIEW_COMPONENT_BACKGROUND"
-                ] ?? ""
-            ).rawValue
-        config.presentationShowSeconds =
-            previewEnvironment["AULEUM_UI_PREVIEW_SECONDS"] != "0"
-        config.presentationShowLunar =
-            previewEnvironment["AULEUM_UI_PREVIEW_LUNAR"] != "0"
-        config.presentationShowElapsed =
-            previewEnvironment["AULEUM_UI_PREVIEW_ELAPSED"] != "0"
         let controller = SettingsWindowController(config: config)
         controllers.append(controller)
         if let rawSize = ProcessInfo.processInfo.environment[
@@ -219,24 +158,12 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
                     ($0, $0.defaultProtectionMinutes)
                 }
             ),
-            scenePresentationLabels: Dictionary(
-                uniqueKeysWithValues: AuleumScene.allCases.map { scene in
-                    let profile = scene.defaultProfile
-                    return (
-                        scene,
-                        profile.usesPresentation
-                            ? (profile.message.isEmpty ? "展示" : profile.message)
-                            : "黑幕"
-                    )
-                }
-            ),
             sceneHotkeys: Dictionary(
                 uniqueKeysWithValues: AuleumScene.allCases.map {
                     ($0, $0.defaultHotkey.displayString)
                 }
             ),
             protectionRemaining: isIdle ? nil : "01:17:43",
-            presentationLabel: "时钟",
             hasAccessibility: !missingPermissions,
             hasScreenRecording: !missingPermissions,
             version: "0.0.1",
@@ -311,182 +238,6 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
             window.orderFrontRegardless()
         }
         print("CAPTURE_PROBE_READY \(excluded.windowNumber) \(visible.windowNumber)")
-        fflush(stdout)
-    }
-
-    private func previewWidgets(
-        _ environment: [String: String]
-    ) -> PresentationClockWidgets {
-        PresentationClockWidgets(
-            showsSeconds: environment["AULEUM_UI_PREVIEW_SECONDS"] != "0",
-            showsLunar: environment["AULEUM_UI_PREVIEW_LUNAR"] != "0",
-            showsElapsed: environment["AULEUM_UI_PREVIEW_ELAPSED"] != "0"
-        )
-    }
-
-    /// 六个逗号分隔的归一化坐标：时钟 x,y、提示 x,y、返回时间 x,y。
-    private func previewCustomLayout(
-        _ environment: [String: String]
-    ) -> PresentationCustomLayout {
-        guard let raw = environment["AULEUM_UI_PREVIEW_CUSTOM"] else {
-            return .default
-        }
-        let values = raw.split(separator: ",").compactMap { Double($0) }
-        guard values.count == 6 else { return .default }
-        return PresentationCustomLayout(
-            clock: PresentationWidgetPlacement(x: values[0], y: values[1]),
-            message: PresentationWidgetPlacement(x: values[2], y: values[3]),
-            returnTime: PresentationWidgetPlacement(x: values[4], y: values[5])
-        )
-    }
-
-    private func showPresentation() {
-        let environment = ProcessInfo.processInfo.environment
-        let style = PresentationClockStyle.storedValue(
-            environment["AULEUM_UI_PREVIEW_CLOCK_STYLE"] ?? "digital"
-        )
-        let imagePath = environment["AULEUM_UI_PREVIEW_IMAGE"]
-        let videoPath = environment["AULEUM_UI_PREVIEW_VIDEO"]
-        let ambientStyle = PresentationAmbientStyle.storedValue(
-            environment["AULEUM_UI_PREVIEW_AMBIENT"] ?? ""
-        )
-        let width = Double(environment["AULEUM_UI_PREVIEW_WIDTH"] ?? "") ?? 1440
-        let height = Double(environment["AULEUM_UI_PREVIEW_HEIGHT"] ?? "") ?? 900
-        let layout = PresentationLayout.storedValue(
-            environment["AULEUM_UI_PREVIEW_LAYOUT"] ?? "centered"
-        )
-        let customLayout = previewCustomLayout(environment)
-        let compact = environment["AULEUM_UI_PREVIEW_COMPACT"] == "1"
-        let usesDefaultBackdrop =
-            environment["AULEUM_UI_PREVIEW_BACKDROP"] != "0"
-        let color = AuleumColor(
-            hex: environment["AULEUM_UI_PREVIEW_VEIL_COLOR"] ?? ""
-        ) ?? .black
-        let componentBackground = PresentationComponentBackground.storedValue(
-            environment["AULEUM_UI_PREVIEW_COMPONENT_BACKGROUND"] ?? ""
-        )
-        let widgets = previewWidgets(environment)
-        let now: Date
-        if let raw = environment["AULEUM_UI_PREVIEW_NOW"],
-           let epoch = Double(raw) {
-            now = Date(timeIntervalSince1970: epoch)
-        } else {
-            now = Date()
-        }
-        let image = imagePath.flatMap {
-            PresentationBackgroundLoader.load(path: $0, maxPixelSize: max(width, height) * 2)
-        }
-        let canvas = PresentationCanvasView(
-            color: color,
-            image: image,
-            clockStyle: style,
-            status: PresentationClockFormatter.status(
-                at: now,
-                startedAt: now.addingTimeInterval(-42 * 60 - 17),
-                messageText: environment["AULEUM_UI_PREVIEW_MESSAGE"] ?? "",
-                returnText: environment["AULEUM_UI_PREVIEW_RETURN"] ?? ""
-            ),
-            compact: compact,
-            layout: layout,
-            customLayout: customLayout,
-            usesDefaultBackdrop: usesDefaultBackdrop,
-            componentBackground: componentBackground,
-            widgets: widgets,
-            videoPath: videoPath,
-            ambientStyle: ambientStyle
-        )
-        if environment["AULEUM_UI_PREVIEW_RETURN_HINT"] == "1" {
-            canvas.showReturnHint("双击或长按 Esc，再用 Touch ID 解锁")
-        }
-        let window = NSWindow(
-            contentRect: NSRect(
-                x: 0,
-                y: 0,
-                width: width,
-                height: height
-            ),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.isOpaque = true
-        window.backgroundColor = .black
-        window.hasShadow = false
-        window.contentView = canvas
-        window.center()
-        window.orderFrontRegardless()
-        windows.append(window)
-        report("presentation", window: window)
-    }
-
-    private func showPreviewSession() {
-        let environment = ProcessInfo.processInfo.environment
-        let style = PresentationClockStyle.storedValue(
-            environment["AULEUM_UI_PREVIEW_CLOCK_STYLE"] ?? "digital"
-        )
-        let imagePath = environment["AULEUM_UI_PREVIEW_IMAGE"]
-        let videoPath = environment["AULEUM_UI_PREVIEW_VIDEO"]
-        let ambientStyle = PresentationAmbientStyle.storedValue(
-            environment["AULEUM_UI_PREVIEW_AMBIENT"] ?? ""
-        )
-        let duration = Double(
-            environment["AULEUM_UI_PREVIEW_DURATION"] ?? ""
-        ) ?? 4
-        let layout = PresentationLayout.storedValue(
-            environment["AULEUM_UI_PREVIEW_LAYOUT"] ?? "centered"
-        )
-        let usesDefaultBackdrop =
-            environment["AULEUM_UI_PREVIEW_BACKDROP"] != "0"
-        let color = AuleumColor(
-            hex: environment["AULEUM_UI_PREVIEW_VEIL_COLOR"] ?? ""
-        ) ?? .black
-        let componentBackground = PresentationComponentBackground.storedValue(
-            environment["AULEUM_UI_PREVIEW_COMPONENT_BACKGROUND"] ?? ""
-        )
-        let widgets = previewWidgets(environment)
-        let screens = ScreenInventory.current()
-        let session = PresentationPreviewSession()
-        session.allowsScreenCapture =
-            environment["AULEUM_UI_PREVIEW_ALLOW_CAPTURE"] == "1"
-        previewSession = session
-        let error = session.start(
-            screens: screens,
-            configuration: PresentationPreviewConfiguration(
-                color: color,
-                imagePath: imagePath,
-                videoPath: videoPath,
-                ambientStyle: ambientStyle,
-                clockStyle: style,
-                layout: layout,
-                customLayout: previewCustomLayout(environment),
-                usesDefaultBackdrop: usesDefaultBackdrop,
-                componentBackground: componentBackground,
-                widgets: widgets,
-                duration: duration
-            ),
-            completion: { result in
-                switch result {
-                case .success:
-                    print("PREVIEW_SESSION_FINISHED")
-                case .failure(let error):
-                    print("PREVIEW_SESSION_FAILED \(error.message)")
-                }
-                fflush(stdout)
-                NSApp.terminate(nil)
-            }
-        )
-        if let error {
-            print("PREVIEW_SESSION_START_FAILED \(error.message)")
-            fflush(stdout)
-            NSApp.terminate(nil)
-            return
-        }
-        for screen in screens {
-            print(
-                "PREVIEW_SESSION_SCREEN \(screen.displayID) \(screen.frame) scale=\(screen.scale)"
-            )
-        }
-        print("PREVIEW_SESSION_STARTED \(screens.count) screens")
         fflush(stdout)
     }
 

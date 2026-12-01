@@ -23,45 +23,44 @@ extension AppDelegate {
             controller.onOpenUpdateRelease = { [weak self] in
                 self?.openUpdateReleasePage()
             }
-            controller.onPreviewPresentation = { [weak self] preview in
+            controller.onHotkeyRecordingChanged = { [weak self] recording in
                 guard let self else { return }
-                let screens = ScreenInventory.current()
-                self.settingsWindow?.hide()
-                if let error = self.presentationPreview.start(
-                    screens: screens,
-                    configuration: preview,
-                    completion: { [weak self] result in
-                        guard let self else { return }
-                        self.settingsWindow?.show()
-                        if case .failure(let error) = result {
-                            self.presentError(
-                                error.message,
-                                title: "全屏试看已结束"
-                            )
-                        }
-                    }
-                ) {
-                    self.settingsWindow?.show()
-                    self.presentError(
-                        error.message,
-                        title: "无法开始全屏试看"
-                    )
-                    return
+                if recording {
+                    // 录制期间必须停掉 tap：否则按下的组合会被全局快捷键
+                    // 消费，录制器拿不到事件，甚至直接起幕。
+                    self.globalHotkey?.stop()
+                    self.sceneHotkeys.values.forEach { $0.stop() }
+                    self.audit.write("hotkey_recording_started", [:])
+                } else if self.hotkeysNeedRestart {
+                    self.startGlobalHotkeyIfPermitted()
+                    self.audit.write("hotkey_recording_finished", [:])
                 }
-                self.audit.write("presentation_preview", [
-                    "screens": screens.count,
-                    "seconds": preview.duration,
-                    "clock": preview.clockStyle.rawValue,
-                    "image": preview.imagePath ?? "none",
-                ])
+            }
+            controller.onDisableLaunchAtLogin = { [weak self] in
+                self?.handleManagedLaunchAgentDisabled()
             }
             controller.onSave = { [weak self] updated in
                 guard let self else { return }
+                let previous = self.config
                 let remoteSettingsChanged =
                     updated.remoteCompatibilityEnabled
-                        != self.config.remoteCompatibilityEnabled
+                        != previous.remoteCompatibilityEnabled
                     || updated.remoteAutoDetectEnabled
-                        != self.config.remoteAutoDetectEnabled
+                        != previous.remoteAutoDetectEnabled
+                // 只有定时/空闲自动起幕相关设置变化时才重置调度状态；
+                // 改颜色、背景这类保存不应把已经过的定时窗口重新算一遍。
+                let automationSettingsChanged =
+                    updated.scheduleEnabled != previous.scheduleEnabled
+                    || updated.scheduleWeekdays != previous.scheduleWeekdays
+                    || updated.scheduleStartMinutes
+                        != previous.scheduleStartMinutes
+                    || updated.scheduleEndMinutes
+                        != previous.scheduleEndMinutes
+                    || updated.scheduleAutoExit != previous.scheduleAutoExit
+                    || updated.idleAutoVeilEnabled
+                        != previous.idleAutoVeilEnabled
+                    || updated.idleAutoVeilSeconds
+                        != previous.idleAutoVeilSeconds
                 self.config = updated
                 // 只有远程设置本身变化时才清除手动覆盖；改颜色之类不应
                 // 把用户刚从面板关掉的远程兼容又自动打开。
@@ -69,73 +68,11 @@ extension AppDelegate {
                     self.remoteModeOverride = nil
                 }
                 self.shield.hidesCursor = updated.hideCursorDuringVeil
-                self.presentation?.hidesCursor = updated.hideCursorDuringVeil
                 self.refreshRemoteMode()
-                self.prewarmPresentationBackground()
                 self.shield.setBackgroundColor(AuleumColor(hex: updated.veilColor) ?? .black)
                 self.sentinel.preventsClamshellSleep = updated.clamshellModeEnabled
-                self.resetAutomationState()
-                if updated.presentationModeEnabled {
-                    // 场景自带背景图时保持场景背景，不要被设置里的全局
-                    // 图片/视频即时覆盖；下次起幕仍按场景配置优先。
-                    let sceneBackground =
-                        self.sessionSceneProfile?.backgroundImagePath ?? ""
-                    let sceneOverridesBackground = self.state.isOn
-                        && !sceneBackground.isEmpty
-                    self.presentation?.setColor(AuleumColor(hex: updated.veilColor) ?? .black)
-                    self.presentation?.setImagePath(
-                        sceneOverridesBackground
-                            ? sceneBackground
-                            : (updated.presentationImagePath.isEmpty
-                                ? nil
-                                : updated.presentationImagePath)
-                    )
-                    self.presentation?.setVideoPath(
-                        sceneOverridesBackground || updated.presentationVideoPath.isEmpty
-                            ? nil
-                            : updated.presentationVideoPath
-                    )
-                    self.presentation?.setAmbientStyle(
-                        PresentationAmbientStyle.storedValue(
-                            updated.presentationAmbientStyle
-                        )
-                    )
-                    self.presentation?.setImagePresentation(
-                        focus: CGPoint(
-                            x: updated.presentationFocusX,
-                            y: updated.presentationFocusY
-                        ),
-                        zoom: updated.presentationZoom,
-                        dim: updated.presentationDim
-                    )
-                    self.presentation?.setClockStyle(
-                        PresentationClockStyle.storedValue(
-                            updated.presentationClockStyle
-                        )
-                    )
-                    self.presentation?.setLayout(
-                        PresentationLayout.storedValue(
-                            updated.presentationLayout
-                        )
-                    )
-                    self.presentation?.setCustomLayout(
-                        updated.presentationCustomLayout
-                    )
-                    self.presentation?.setDefaultBackdropEnabled(
-                        updated.presentationDefaultBackdrop
-                    )
-                    self.presentation?.setComponentBackground(
-                        PresentationComponentBackground.storedValue(
-                            updated.presentationComponentBackground
-                        )
-                    )
-                    self.presentation?.setWidgets(
-                        PresentationClockWidgets(
-                            showsSeconds: updated.presentationShowSeconds,
-                            showsLunar: updated.presentationShowLunar,
-                            showsElapsed: updated.presentationShowElapsed
-                        )
-                    )
+                if automationSettingsChanged {
+                    self.resetAutomationState()
                 }
                 self.inputGuard.holdToAuthSeconds = updated.holdToAuthSeconds
                 self.inputGuard.doubleEscapeSeconds = updated.doubleEscapeSeconds
@@ -146,26 +83,6 @@ extension AppDelegate {
                     "double_escape": updated.doubleEscapeSeconds,
                     "hide_cursor": updated.hideCursorDuringVeil,
                     "color": updated.veilColor,
-                    "presentation_mode": updated.presentationModeEnabled,
-                    "presentation_image": updated.presentationImagePath,
-                    "presentation_video": updated.presentationVideoPath,
-                    "presentation_ambient": updated.presentationAmbientStyle,
-                    "presentation_clock": updated.presentationClockStyle,
-                    "presentation_layout": updated.presentationLayout,
-                    "presentation_default_backdrop":
-                        updated.presentationDefaultBackdrop,
-                    "presentation_component_background":
-                        updated.presentationComponentBackground,
-                    "presentation_widgets": [
-                        updated.presentationShowSeconds ? "seconds" : "",
-                        updated.presentationShowLunar ? "lunar" : "",
-                        updated.presentationShowElapsed ? "elapsed" : "",
-                    ].filter { !$0.isEmpty }.joined(separator: ","),
-                    "presentation_main_role": updated.mainDisplayRole,
-                    "presentation_secondary_role": updated.secondaryDisplayRole,
-                    "presentation_focus": "\(updated.presentationFocusX),\(updated.presentationFocusY)",
-                    "presentation_zoom": updated.presentationZoom,
-                    "presentation_dim": updated.presentationDim,
                     "idle_auto": updated.idleAutoVeilEnabled,
                     "idle_auto_seconds": updated.idleAutoVeilSeconds,
                     "schedule": updated.scheduleEnabled,
@@ -237,6 +154,37 @@ extension AppDelegate {
         globalHotkey = hotkey
         configureSceneHotkeys()
         startGlobalHotkeyIfPermitted()
+    }
+
+    // MARK: - 开机自启卸载
+
+    /// 关闭开机自启时，plist 已删除，但当前 launchd job 仍在运行。
+    /// 只有在进程正常退出（SuccessfulExit = true）时 launchd 才不会重启它，
+    /// 因此需要在安全时机主动退出；幕帘或录制期间绝不能退出。
+    func handleManagedLaunchAgentDisabled() {
+        guard LaunchAgent.isManagedByLaunchd else { return }
+        pendingManagedAgentTermination = true
+        audit.write("launch_agent_disabled", [
+            "action": "terminate_when_idle",
+            "veil": veilOn,
+            "recording": recorder.isRecording,
+        ])
+        terminateForManagedAgentIfIdle()
+    }
+
+    func terminateForManagedAgentIfIdle() {
+        guard pendingManagedAgentTermination,
+              !didTeardown,
+              state == .idle,
+              !recorder.isRecording,
+              NSApp.modalWindow == nil else { return }
+        pendingManagedAgentTermination = false
+        audit.write("launch_agent_unloading", [:])
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.teardown()
+            NSApp.terminate(nil)
+        }
     }
 
     func configureSceneHotkeys() {

@@ -88,7 +88,7 @@ struct UpdateTests {
             ,
                 {
                   "name": "Auleum-0.0.2.SHA256SUMS",
-                  "browser_download_url": "https://example.com/Auleum-0.0.2.SHA256SUMS"
+                  "browser_download_url": "https://github.com/NotoChen/Auleum/releases/download/v0.0.2/Auleum-0.0.2.SHA256SUMS"
                 }
             """,
             with: ""
@@ -109,6 +109,55 @@ struct UpdateTests {
         #expect(UpdateInstaller.shellQuote("a'b") == "'a'\\''b'")
     }
 
+    @Test("Release URLs are restricted to trusted GitHub hosts")
+    func trustedReleaseURLs() throws {
+        #expect(ReleaseURLPolicy.isTrusted(
+            try #require(URL(string: "https://github.com/a/b"))
+        ))
+        #expect(ReleaseURLPolicy.isTrusted(
+            try #require(URL(string: "https://objects.githubusercontent.com/a"))
+        ))
+        #expect(!ReleaseURLPolicy.isTrusted(
+            try #require(URL(string: "http://github.com/a/b"))
+        ))
+        #expect(!ReleaseURLPolicy.isTrusted(
+            try #require(URL(string: "https://example.com/a"))
+        ))
+        #expect(!ReleaseURLPolicy.isTrusted(
+            try #require(URL(string: "https://github.com.evil.test/a"))
+        ))
+        #expect(ReleaseURLPolicy.isSafeFileName("Auleum-0.0.2.zip"))
+        #expect(!ReleaseURLPolicy.isSafeFileName(""))
+        #expect(!ReleaseURLPolicy.isSafeFileName(".."))
+        #expect(!ReleaseURLPolicy.isSafeFileName("a/b"))
+        #expect(!ReleaseURLPolicy.isSafeFileName("a\\b"))
+    }
+
+    @Test("Release with an untrusted asset URL is rejected")
+    func untrustedAssetURL() throws {
+        let json = Self.releaseJSON.replacingOccurrences(
+            of: "https://github.com/NotoChen/Auleum/releases/download/v0.0.2/Auleum-0.0.2.zip",
+            with: "https://example.com/Auleum-0.0.2.zip"
+        )
+        let current = try #require(UpdateVersion("0.0.1"))
+        #expect(throws: UpdateError.untrustedURL(
+            "https://example.com/Auleum-0.0.2.zip"
+        )) {
+            _ = try UpdateChecker.parseRelease(
+                data: Data(json.utf8),
+                currentVersion: current
+            )
+        }
+    }
+
+    @Test("Prerelease labels cannot traverse paths")
+    func prereleaseSanitization() {
+        #expect(UpdateVersion("1.0.0-beta.2") != nil)
+        #expect(UpdateVersion("1.0.0-../evil") == nil)
+        #expect(UpdateVersion("1.0.0-beta/1") == nil)
+        #expect(UpdateVersion("1.0.0-测试") == nil)
+    }
+
     private static let releaseJSON = """
     {
       "tag_name": "v0.0.2",
@@ -119,11 +168,11 @@ struct UpdateTests {
       "assets": [
         {
           "name": "Auleum-0.0.2.zip",
-          "browser_download_url": "https://example.com/Auleum-0.0.2.zip"
+          "browser_download_url": "https://github.com/NotoChen/Auleum/releases/download/v0.0.2/Auleum-0.0.2.zip"
         },
         {
           "name": "Auleum-0.0.2.SHA256SUMS",
-          "browser_download_url": "https://example.com/Auleum-0.0.2.SHA256SUMS"
+          "browser_download_url": "https://github.com/NotoChen/Auleum/releases/download/v0.0.2/Auleum-0.0.2.SHA256SUMS"
         }
       ]
     }

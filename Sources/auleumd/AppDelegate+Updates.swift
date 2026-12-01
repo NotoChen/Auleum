@@ -16,7 +16,13 @@ extension AppDelegate {
     }
 
     func maybeInstallUpdateAfterIdle() {
-        updates.installIfIdle()
+        // 退出过程中（包括更新脚本已经接管后）不能再发起新的安装。
+        guard !didTeardown else { return }
+        // 可能从控制面或采集回调线程调用；UpdateController 的状态只在
+        // 主线程读写，安装动作也必须在主线程发起。
+        onMain {
+            self.updates?.installIfIdle()
+        }
     }
 
     func openUpdateReleasePage() {

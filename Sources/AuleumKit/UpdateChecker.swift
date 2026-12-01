@@ -54,6 +54,7 @@ public enum UpdateError: Error, LocalizedError, Equatable {
     case signatureInvalid(String)
     case notWritable(String)
     case commandFailed(String)
+    case untrustedURL(String)
 
     public var errorDescription: String? {
         switch self {
@@ -85,7 +86,40 @@ public enum UpdateError: Error, LocalizedError, Equatable {
             return "没有权限写入 \(path)，请把 Auleum.app 放到可写目录或以管理员方式安装"
         case let .commandFailed(message):
             return "更新命令执行失败：\(message)"
+        case let .untrustedURL(url):
+            return "拒绝从不信任的地址下载更新：\(url)"
         }
+    }
+}
+
+/// 更新下载地址和资产名的白名单校验。
+/// Release JSON 来自网络，其中的 URL/文件名不能直接拼进本地路径。
+public enum ReleaseURLPolicy {
+    private static let trustedHosts: Set<String> = [
+        "github.com",
+        "www.github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "raw.githubusercontent.com",
+    ]
+
+    public static func isTrusted(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        if trustedHosts.contains(host) { return true }
+        return host.hasSuffix(".githubusercontent.com")
+    }
+
+    public static func isSafeFileName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.count <= 200,
+              name != ".", name != "..",
+              !name.contains("/"), !name.contains("\\"),
+              name.rangeOfCharacter(from: .controlCharacters) == nil else {
+            return false
+        }
+        return true
     }
 }
 
@@ -152,6 +186,9 @@ public enum UpdateChecker {
         }) ?? zipAssets.first else {
             throw UpdateError.releaseMissingAsset
         }
+        guard ReleaseURLPolicy.isSafeFileName(asset.name) else {
+            throw UpdateError.invalidResponse
+        }
 
         let checksumAssets = release.assets.filter {
             let name = $0.name.lowercased()
@@ -163,6 +200,16 @@ public enum UpdateChecker {
             $0.name.caseInsensitiveCompare(asset.name + ".sha256") == .orderedSame
         }) ?? checksumAssets.first else {
             throw UpdateError.releaseMissingChecksum
+        }
+        guard ReleaseURLPolicy.isSafeFileName(checksum.name) else {
+            throw UpdateError.invalidResponse
+        }
+        for url in [
+            release.htmlURL,
+            asset.browserDownloadURL,
+            checksum.browserDownloadURL,
+        ] where !ReleaseURLPolicy.isTrusted(url) {
+            throw UpdateError.untrustedURL(url.absoluteString)
         }
 
         let notes = (release.body ?? "")

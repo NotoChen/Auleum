@@ -34,10 +34,17 @@ public struct HIDDeviceIdentity: Equatable, Sendable {
         let transportText = transport.lowercased()
         let productText = product.lowercased()
         let manufacturerText = manufacturer.lowercased()
+        // `v-` 前缀只是一个弱信号：USB/蓝牙外设也可能叫 V-Track、V-PRO。
+        // 只有传输层不像真实硬件时才把它当成虚拟设备，避免把物理外设
+        // 放行到远程模式。
+        let looksPhysical = transportText.contains("usb")
+            || transportText.contains("bluetooth")
+            || transportText.contains("built-in")
+            || transportText.contains("internal")
         let isVirtual = transportText.contains("virtual")
             || productText.contains("virtual")
             || manufacturerText.contains("virtual")
-            || productText.hasPrefix("v-")
+            || (productText.hasPrefix("v-") && !looksPhysical)
         let isDenied = productText.contains("karabiner")
             || manufacturerText.contains("karabiner")
             || manufacturerText.contains("pqrs")
@@ -85,7 +92,11 @@ public final class HIDDeviceInspector: @unchecked Sendable {
 
     private let lock = NSLock()
     private var cache: [UInt64: HIDDeviceIdentity] = [:]
+    /// IORegistry 查不到时的负缓存。鼠标以 120–1000Hz 移动时，每次 miss
+    /// 都做同步 IOKit IPC 会拖慢主线程上的事件 tap，反而更容易被系统禁用。
+    private var misses: [UInt64: TimeInterval] = [:]
     private var lastCacheReset = Date()
+    private static let missTTL: TimeInterval = 5
 
     public init() {}
 
@@ -107,9 +118,20 @@ public final class HIDDeviceInspector: @unchecked Sendable {
             lock.unlock()
             return cached
         }
+        if let missedAt = misses[senderID],
+           Date().timeIntervalSince1970 - missedAt < Self.missTTL {
+            lock.unlock()
+            return nil
+        }
         lock.unlock()
 
         guard let properties = registryProperties(senderID: senderID) else {
+            lock.lock()
+            misses[senderID] = Date().timeIntervalSince1970
+            if misses.count > 128 {
+                misses.removeAll(keepingCapacity: true)
+            }
+            lock.unlock()
             return nil
         }
         let identity = HIDDeviceIdentity.classify(
@@ -122,12 +144,14 @@ public final class HIDDeviceInspector: @unchecked Sendable {
         lock.lock()
         if Date().timeIntervalSince(lastCacheReset) > 60 {
             cache.removeAll(keepingCapacity: true)
+            misses.removeAll(keepingCapacity: true)
             lastCacheReset = Date()
         }
         if cache.count >= 128 {
             cache.removeAll(keepingCapacity: true)
         }
         cache[senderID] = identity
+        misses.removeValue(forKey: senderID)
         lock.unlock()
         return identity
     }
@@ -136,16 +160,40 @@ public final class HIDDeviceInspector: @unchecked Sendable {
         senderID: UInt64
     ) -> (transport: String, product: String, manufacturer: String)? {
         let matching = IORegistryEntryIDMatching(senderID)
-        let service = IOServiceGetMatchingService(
+        var entry = IOServiceGetMatchingService(
             kIOMainPortDefault,
             matching
         )
-        guard service != 0 else { return nil }
-        defer { IOObjectRelease(service) }
+        guard entry != 0 else { return nil }
+        // 虚拟设备的标识有时挂在父节点（HID 接口的父设备）上，只查直接
+        // 节点会漏判；最多向上追溯 4 层。
+        for _ in 0..<4 {
+            if let properties = readProperties(of: entry) {
+                IOObjectRelease(entry)
+                return properties
+            }
+            var parent: io_registry_entry_t = 0
+            let result = IORegistryEntryGetParentEntry(
+                entry,
+                kIOServicePlane,
+                &parent
+            )
+            IOObjectRelease(entry)
+            guard result == KERN_SUCCESS, parent != 0 else {
+                return nil
+            }
+            entry = parent
+        }
+        IOObjectRelease(entry)
+        return nil
+    }
 
+    private func readProperties(
+        of entry: io_registry_entry_t
+    ) -> (transport: String, product: String, manufacturer: String)? {
         func stringProperty(_ key: String) -> String {
             guard let value = IORegistryEntryCreateCFProperty(
-                service,
+                entry,
                 key as CFString,
                 kCFAllocatorDefault,
                 0

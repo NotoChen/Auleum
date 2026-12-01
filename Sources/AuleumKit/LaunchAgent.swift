@@ -10,6 +10,12 @@ public enum LaunchAgent {
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
 
+    /// 当前进程是否就是 launchd 托管的那个 job。
+    /// 这种情况下 `bootout` 会直接终止自己，install/uninstall 必须绕开。
+    public static var isManagedByLaunchd: Bool {
+        ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == label
+    }
+
     public struct Status {
         public let installed: Bool
         public let loaded: Bool
@@ -51,37 +57,56 @@ public enum LaunchAgent {
             "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false],
             "ProcessType": "Interactive",
+            // launchd 在 job 退出时会清掉同进程组里的子进程。更新脚本必须
+            // 活过 auleumd 退出，否则安装会被打断在"旧包已移走"的半途。
+            "AbandonProcessGroup": true,
             "StandardOutPath": Paths.supportDir.appendingPathComponent("launchd.out.log").path,
             "StandardErrorPath": Paths.supportDir.appendingPathComponent("launchd.err.log").path,
         ]
         do {
             let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-            try data.write(to: plistURL)
+            try data.write(to: plistURL, options: .atomic)
         } catch {
             return "写入 \(plistURL.path) 失败：\(error)"
         }
 
-        // 先卸载旧定义，避免 bootstrap 报 already bootstrapped
+        // 当前进程就是被 launchd 托管时绝不能 bootout：那会立刻 SIGTERM 自己，
+        // 让设置页的保存流程死在中途。新定义已写入 plist，下次 job 重新加载时生效。
+        if isManagedByLaunchd, isLoaded() {
+            return nil
+        }
+
+        // 先卸载旧定义，避免 bootstrap 报 already bootstrapped。
+        // bootstrap/bootout 是异步的，bootstrap 前要等旧 job 真正消失。
         _ = runLaunchctl(["bootout", "gui/\(getuid())/\(label)"])
+        if !waitLoaded(false) {
+            return "旧的 LaunchAgent 未能卸载，稍后重试"
+        }
         if let error = runLaunchctl(["bootstrap", "gui/\(getuid())", plistURL.path]) {
             return "launchctl bootstrap 失败：\(error)"
         }
-        _ = waitLoaded(true)
+        if !waitLoaded(true) {
+            return "LaunchAgent 已提交，但 launchd 尚未确认加载"
+        }
         return nil
     }
 
     @discardableResult
     public static func uninstall() -> String? {
-        _ = runLaunchctl(["bootout", "gui/\(getuid())/\(label)"])
-        _ = waitLoaded(false)
+        // 先删 plist：即使后面 bootout 失败，下次登录也不会再自启。
         do {
             if FileManager.default.fileExists(atPath: plistURL.path) {
                 try FileManager.default.removeItem(at: plistURL)
             }
-            return nil
         } catch {
             return "删除 \(plistURL.path) 失败：\(error)"
         }
+        // 当前进程就是 launchd job 时，bootout 会终止自己并且可能卡住
+        // 调用线程。这里只移除自启定义，由调用方走正常的退出流程。
+        guard !isManagedByLaunchd else { return nil }
+        _ = runLaunchctl(["bootout", "gui/\(getuid())/\(label)"])
+        _ = waitLoaded(false)
+        return nil
     }
 
     private static func installedExecutable() -> String? {
@@ -104,8 +129,10 @@ public enum LaunchAgent {
         } catch {
             return "\(error)"
         }
-        process.waitUntilExit()
+        // 先读到 EOF 再等待退出：launchctl 输出超过管道缓冲区时，
+        // 反过来先 waitUntilExit 会互相阻塞。
         let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        process.waitUntilExit()
         return process.terminationStatus == 0 ? nil : output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

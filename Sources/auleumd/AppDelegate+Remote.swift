@@ -41,9 +41,7 @@ extension AppDelegate {
         effectiveRemoteMode = desiredRemoteMode
         inputGuard?.remoteMode = effectiveRemoteMode
         shield?.remoteMode = effectiveRemoteMode
-        presentation?.remoteMode = effectiveRemoteMode
         shield?.applyCursorVisibility()
-        presentation?.applyCursorVisibility()
         updateStatusItem()
         guard previous != effectiveRemoteMode else { return }
         audit?.write("remote_mode_changed", [

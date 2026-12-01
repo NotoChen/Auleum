@@ -14,47 +14,38 @@
   <img src="https://img.shields.io/badge/macOS-14%2B-1c1c1e?logo=apple&amp;logoColor=white" alt="macOS 14+">
 </p>
 
-<p align="center">
-  <img src="docs/assets/presentation.jpg" width="100%" alt="Auleum 展示模式：内置深色渐变背景和居中时钟卡片">
-  <br>
-  <sub>展示模式 · 居中卡片 · 内置渐变背景</sub>
-</p>
-
-它用全屏幕帘盖住显示器，拦下物理键盘和鼠标，默认只留 Touch ID 作为正常出口（也可以显式开启密码兜底）。与此同时，拥有录屏权限的 Agent 通过 `auleumctl` 继续截图、录屏和合成输入。
+它把显示器的 gamma 输出改成纯色，盖住人眼看到的内容；framebuffer 和窗口本身不受影响。与此同时，拥有录屏权限的 Agent 通过 `auleumctl` 继续截图、录屏和合成输入，物理键盘和鼠标则由 Auleum 拦下，默认只留 Touch ID 作为正常出口（也可以显式开启密码兜底）。
 
 适合离开工位、会议投屏或访客经过时：既挡住人的视线，又不打断正在运行的 Agent。
 
 > [!IMPORTANT]
 > 这不是锁屏。系统锁屏会把会话切到 loginwindow，第三方采集直接失效；幕帘是解锁状态下的遮挡层，所以 Agent 才能继续工作。
 
-## 两种遮挡方式
-
-| 方式 | 人看到 | Agent 采集 | 说明 |
-|---|---|---|---|
-| **展示模式**（默认） | 背景、时钟和场景提示 | 常规 ScreenCaptureKit 截图/录屏中不含展示窗口 | HDMI、采集卡会看到窗口内容 |
-| **输出层幕帘** | gamma 写入的纯色 | framebuffer 不变，任意采集读到真实桌面 | 不能显示文字或图片 |
+## 工作方式
 
 ```mermaid
 flowchart LR
     FB["framebuffer<br/>真实桌面"]
     FB -->|ScreenCaptureKit| AG["Agent<br/>拿到真实桌面"]
-    FB -->|显示链路| VEIL["幕帘 / 展示模式"]
+    FB -->|gamma 输出层| VEIL["纯色幕帘"]
     VEIL -->|人眼| EYE["看不到桌面"]
     classDef accent stroke:#b87333,stroke-width:1.5px
     class FB,VEIL accent
 ```
 
-每块屏可以独立选择 `presentation` 或 `black`。关闭展示模式后，所有屏幕都使用输出层幕帘。
+幕帘只改显示器的 gamma 查找表：屏幕上的每个像素仍由系统正常合成，应用继续出帧，Agent 的整屏截图、窗口截图和录屏都拿到未遮挡的桌面。人眼看到的则是统一的纯色。
+
+> [!NOTE]
+> Agent 采集的边界：gamma 幕帘不创建覆盖窗口，所以不会触发 macOS 的窗口遮挡判定，WebKit/Chromium 等应用不会因为幕帘暂停合成。它也不改变 framebuffer，硬件采集卡和 HDMI 输出可能仍会看到真实画面；需要防止物理采集时，应同时关闭外接输出或使用系统锁屏。
 
 ## 主要能力
 
 - **物理输入拦截**：按事件来源区分物理、远控和合成输入；物理键鼠、滚轮、触控板和系统手势被吞掉，Agent 的合成点击和键盘正常送达。
-- **远程控制兼容**：默认开启。识别 UU 远程、向日葵、AnyDesk、RustDesk、ToDesk、TeamViewer、屏幕共享等进程；幕帘期间放行远控键鼠、显示鼠标指针、放行系统手势，并允许远控端用双击 Esc 或撤幕快捷键发起验证，本机物理键鼠仍然拦截。真实幕帘的展示窗口始终忽略指针事件，远控和 Agent 的合成点击会落到下层应用；远控模式下切幕后 Auleum 主动让出应用焦点，键盘输入留给前台应用。可自动识别，也可用状态面板或 `auleumctl remote on|off|auto` 手动切换。远控输入发起的撤幕在开启密码兜底后使用系统密码面板，未开启兜底时保持幕帘并提示，因为 Touch ID 需要本地手指；本机物理输入仍优先 Touch ID。
+- **远程控制兼容**：默认开启。识别 UU 远程、向日葵、AnyDesk、RustDesk、ToDesk、TeamViewer、屏幕共享等进程；幕帘期间放行远控键鼠、显示鼠标指针、放行系统手势，并允许远控端用双击 Esc 或撤幕快捷键发起验证，本机物理键鼠仍然拦截。gamma 幕帘没有覆盖窗口，远控和 Agent 的合成点击会直接落到下层应用；远控模式下切幕后 Auleum 主动让出应用焦点，键盘输入留给前台应用。可自动识别，也可用状态面板或 `auleumctl remote on|off|auto` 手动切换。远控输入发起的撤幕在开启密码兜底后使用系统密码面板，未开启兜底时保持幕帘并记录提示，因为 Touch ID 需要本地手指；本机物理输入仍优先 Touch ID。
 - **默认 Touch ID 出口**：双击 <kbd>Esc</kbd>、长按 <kbd>Esc</kbd>、全局快捷键、`auleumctl off` 都进入同一个验证流程；验证界面是幕帘内的自定义 Touch ID 卡片（指纹比对仍由系统完成），不会弹系统认证面板；认证失败或取消时回到幕帘。密码兜底默认关闭，开启后 Touch ID 不可用、验证失败或锁定时改用系统密码面板，期间物理键鼠放行给面板，合成输入仍被拦截。Touch ID 不可用、权限撤销、tap 失效、覆盖失败或睡眠时都保持幕帘；锁屏时让系统登录界面可见、解锁后立即补涂，幕帘状态不撤销。`panic` 和结束进程是仅有的应急出口，不走认证。
-- **展示模式**：居中卡片、右下角、极简、自由四种版式；自由版式可在设置预览里直接拖动时钟、提示和返回时间。组件底板可透明，文字颜色随幕布颜色自适应。数字、表盘、日历三种时钟；秒、农历、计时组件可单独关闭；支持自定义背景图、循环播放的静音背景视频、内置极光/暖焰动态光影、焦点、缩放、暗化和全屏试看。Agent 可用 `auleumctl message` 更新幕帘上的进度消息，单行最多 200 字，不撤幕就能让人看到当前进展。
-- **场景**：离开、会议、访客、专注四套完整预设，可独立配置时长、背景、时钟、提示文字和屏幕角色。
+- **场景**：离开、会议、访客、专注四套预设，可独立配置保护时长和快捷键。
 - **自动化**：空闲自动起幕、每日定时保护、默认保护时长；所有自动路径只负责起幕或发起 Touch ID，不会自动解锁。
-- **多屏与热插拔**：按 `CGDirectDisplayID` 定位屏幕，混合黑屏/展示角色切换时先遮后换。
+- **多屏与热插拔**：按 `CGDirectDisplayID` 定位屏幕；显示器变化时先给新增屏幕补 gamma，再释放旧目标，避免露出一帧桌面。
 - **控制面与审计**：本地 socket + `auleumctl`，截图/录屏记录真实调用方；审计日志带哈希链。
 - **内置更新**：启动后和每 6 小时检查 GitHub Releases；发现新版本后下载 `Auleum-<version>.zip`，用 Release 里的 SHA-256 校验，再校验 Bundle ID、版本号和代码签名。自动安装在幕帘关闭且未录制时进行，安装后重启；也可以在设置或状态面板手动检查、下载和安装。
 
@@ -115,7 +106,6 @@ xattr -dr com.apple.quarantine /Applications/Auleum.app
 | 动作 | 方式 |
 |---|---|
 | 起幕 | <kbd>⌃⌥⌘C</kbd>、`auleumctl on` 或状态面板 |
-| 更新幕帘消息 | `auleumctl message "正在跑测试"`，`--clear` 清除 |
 | 带时长起幕 | `auleumctl protect --minutes 30` 或对应场景快捷键 |
 | 撤幕 | 双击 <kbd>Esc</kbd>、再按 <kbd>⌃⌥⌘C</kbd>、或 `auleumctl off`，然后通过 Touch ID（开启密码兜底时可用系统密码） |
 | 取消认证 | 认证框或密码面板显示期间再按一次 <kbd>Esc</kbd> |
@@ -127,8 +117,6 @@ xattr -dr com.apple.quarantine /Applications/Auleum.app
 auleumctl on [--minutes N]          # 起幕
 auleumctl protect --minutes 30      # 起幕并设置保护时长
 auleumctl scene away --minutes 120  # 场景起幕：away / meeting / guest / focus
-auleumctl message "正在跑测试"       # 更新幕帘上的动态进度消息（展示模式）
-auleumctl message --clear           # 清除动态消息，回落到场景提示
 auleumctl off                       # 请求解除（Touch ID / 密码兜底）
 auleumctl panic                     # 应急强制撤幕，不验指纹
 auleumctl status                    # JSON 状态
@@ -173,90 +161,31 @@ auleum://settings
 
 ## 场景与自动化
 
-| 场景 | 快捷键 | 默认时长 | 默认遮挡 |
-|---|:---:|---:|:---:|
-| 离开 | <kbd>⌃⌥⌘1</kbd> | 120 分钟 | 展示模式 |
-| 会议 | <kbd>⌃⌥⌘2</kbd> | 60 分钟 | gamma 黑幕 |
-| 访客 | <kbd>⌃⌥⌘3</kbd> | 30 分钟 | 展示模式 |
-| 专注 | <kbd>⌃⌥⌘4</kbd> | 90 分钟 | gamma 黑幕 |
+| 场景 | 快捷键 | 默认时长 |
+|---|:---:|---:|
+| 离开 | <kbd>⌃⌥⌘1</kbd> | 120 分钟 |
+| 会议 | <kbd>⌃⌥⌘2</kbd> | 60 分钟 |
+| 访客 | <kbd>⌃⌥⌘3</kbd> | 30 分钟 |
+| 专注 | <kbd>⌃⌥⌘4</kbd> | 90 分钟 |
 
-场景只影响当前这次会话，不修改全局展示模式。每个场景可以覆盖保护时长、展示方式、背景图、时钟样式、提示文字、预计返回时间和主/副屏角色。
+场景只影响当前这次会话，不修改全局幕帘颜色或自动化设置。每个场景可以覆盖保护时长和快捷键。
 
 自动化支持空闲起幕、每日定时保护和默认保护时长。所有自动路径到点只发起验证（默认 Touch ID）；系统睡眠、权限失效或覆盖失败都不会自动撤幕，而是保持遮挡、记录降级并重试；锁屏时暂时让出登录界面，解锁后立即补涂。
 
-## 展示模式
-
-默认开启。没有自定义背景图时使用内置深色渐变；也可以选择本地图片，等比铺满并裁切。
-
-背景按优先级从高到低选择：场景背景图（场景提供时）→ 循环视频 → 图片 → 内置动态光影 → 默认深色渐变 → 幕帘颜色。视频使用系统解码循环播放并始终静音，等比铺满窗口；读取失败时自动回退到下一层背景，不会撤幕。动态光影提供「极光」和「暖焰」两套缓慢漂移的渐变，不增加文件依赖。
-
-### 版式
-
-<p align="center">
-  <img src="docs/assets/presentation-layouts.jpg" width="100%" alt="四种展示版式：居中卡片、右下角、极简、自由">
-  <br>
-  <sub>居中卡片 · 右下角（自动紧凑时钟） · 极简（无底板） · 自由（提示、时钟、返回时间分别摆放）</sub>
-</p>
-
-选择「自由」后，预览里的时钟卡片、「提示文字」和「预计返回时间」可以直接拖动；位置按屏幕宽高归一化保存，各显示器保持一致。小预览是示意比例，点「全屏试看」可以看到实际屏幕上的位置。提示和返回时间只在场景实际提供内容时出现。
-
-<p align="center">
-  <img src="docs/assets/presentation-custom.jpg" width="100%" alt="自由排版：提示文字在上，时钟居中，预计返回时间在下">
-  <br>
-  <sub>自由排版 · 三个组件独立定位</sub>
-</p>
-
-### 幕布颜色与组件底板
-
-组件底板可选「自动 / 玻璃 / 透明」。自动模式让纯色幕布上的文字直接落在幕布颜色上，并按幕布亮度切换黑/白文字和铜色强调；图片和内置渐变仍保留半透明底板。极简版式始终没有底板。
-
-<p align="center">
-  <img src="docs/assets/presentation-adaptive.jpg" width="100%" alt="浅色幕布透明组件、深色幕布透明组件、浅色幕布玻璃底板">
-  <br>
-  <sub>浅色幕布 · 透明组件 / 深色幕布 · 透明组件 / 浅色幕布 · 玻璃底板</sub>
-</p>
-
-幕帘颜色只在关闭内置背景且没有背景图时生效；它没有透明度。gamma 输出层只能改显示颜色，展示窗口也必须不透明，否则桌面会直接露给人和未经排除的采集路径。
-
-### 时钟
-
-<p align="center">
-  <img src="docs/assets/presentation-clocks.jpg" width="100%" alt="三种展示时钟：数字、表盘、日历">
-  <br>
-  <sub>数字 · 表盘 · 日历；年、月、日、星期和中文农历</sub>
-</p>
-
-- 组件：秒、农历、「已保护」计时徽标可以分别关闭。
-- 背景：焦点 0–100%、1–2× 缩放、0–80% 额外暗化。
-- 屏幕角色：主屏和副屏可分别选择展示或 gamma 黑幕。
-- 全屏试看：用当前草稿覆盖所有屏幕，8 秒后自动结束，不进入幕帘状态。
-
-展示窗口使用 `sharingType = .none`，常规 ScreenCaptureKit 截图和录屏看不到窗口；HDMI、采集卡和私有采集 API 不在保证范围内。需要更严格的采集透明性时，使用 gamma 黑幕。
-
-Agent 可以在不撤幕的情况下更新幕帘上的动态消息：
-
-```bash
-auleumctl message "正在跑测试，预计 12:30 完成"
-auleumctl message --clear
-```
-
-消息会折叠换行和多余空白，最多 200 字，只显示在展示模式里；输出层 gamma 幕帘无法承载文字，此时命令会成功但返回 `visible: no`。起幕和撤幕时会自动清除动态消息。
-
 ## 设置
 
-菜单栏图标 → 状态面板 → 设置。设置窗口分七页：
+菜单栏图标 → 状态面板 → 设置。设置窗口分六页：
 
 | 页面 | 内容 |
 |---|---|
 | 幕帘 | Esc 手势、快捷键、幕帘颜色、鼠标指针、密码验证兜底、远程控制兼容、自动识别远控、开机自启、合盖继续运行 |
 | 自动化 | 空闲起幕、每日定时、时段结束验证、默认保护时长 |
-| 场景 | 四个场景的时长、展示方式、背景、时钟、提示和屏幕角色 |
-| 展示模式 | 版式（含自由拖动和组件底板）、背景图片/视频/动态光影、时钟样式、组件、屏幕角色、全屏试看 |
+| 场景 | 四个场景的保护时长和快捷键 |
 | 更新 | 自动检查、自动下载安装、立即检查、版本与发布说明 |
 | 权限 | 两项权限状态和系统设置入口 |
 | 诊断 | 复制诊断信息、打开审计日志、打开配置文件 |
 
-保存后立即生效。支持 <kbd>⌘S</kbd> 保存、<kbd>⌘1</kbd>–<kbd>⌘7</kbd> 切换页面、<kbd>Esc</kbd> 关闭；有未保存修改时会询问保存、不保存或取消。
+保存后立即生效。支持 <kbd>⌘S</kbd> 保存、<kbd>⌘1</kbd>–<kbd>⌘6</kbd> 切换页面、<kbd>Esc</kbd> 关闭；有未保存修改时会询问保存、不保存或取消。
 
 ## 更新
 
@@ -280,14 +209,6 @@ auleumctl message --clear
 
 | 字段 | 默认值 | 说明 |
 |---|:---:|---|
-| `presentationModeEnabled` | `true` | 是否使用展示模式 |
-| `presentationLayout` | `"centered"` | `centered` / `corner` / `minimal` / `custom` |
-| `presentationCustomLayout` | 内置位置 | 自由版式下时钟、提示、返回时间的归一化中心点 |
-| `presentationComponentBackground` | `"auto"` | 组件底板：`auto` / `glass` / `clear` |
-| `presentationClockStyle` | `"digital"` | `digital` / `analog` / `editorial` |
-| `presentationImagePath` | `""` | 自定义背景图路径 |
-| `presentationVideoPath` | `""` | 循环播放的静音背景视频；设置后优先于背景图 |
-| `presentationAmbientStyle` | `"off"` | 内置动态光影：`off` / `aurora` / `ember` |
 | `veilColor` | `"#000000"` | gamma 幕帘颜色 |
 | `allowPasswordFallback` | `false` | Touch ID 不可用或验证失败时允许系统密码验证 |
 | `remoteCompatibilityEnabled` | `true` | 幕帘期间放行远控输入、显示指针并放行系统手势 |
@@ -305,24 +226,22 @@ auleumctl message --clear
 - **默认需要 Touch ID**：密码兜底默认关闭；开启后 Touch ID 不可用或验证失败时使用系统密码面板，密码始终由 macOS 处理，Auleum 不接触明文。没有可用验证方式时不会允许起幕；Apple Watch/Companion 还没有接入。
 - **不是软件安全边界**：只区分用户，不隔离同一用户下的进程；同用户可以调用 `panic`、结束进程或自行申请 TCC。
 - **gamma 改的是显示输出，不是 framebuffer**：本机截图、录屏和远程屏幕共享读取 framebuffer 时仍能看到真实桌面。这是 Agent 继续工作的前提，也意味着它不是远程隐私工具。
-- **幕布不是半透明遮罩**：`veilColor` 没有 alpha；展示窗口必须不透明，透明会直接露出桌面，和「人看不到屏幕」的前提冲突。
-- **gamma 幕帘不能显示文字、图片或视频**：需要时钟、提示或动态背景时使用展示模式。
-- **背景视频只在展示模式播放，并且始终静音**：Auleum 不采集也不播放声音，视频仅作为动态幕帘；视频不可读时回退到图片、动态光影或内置渐变，不会撤幕。静止画面下的隐私保证与图片背景相同。
-- **展示模式不是更强的幕帘**：窗口层级和输入拦截相同，但采集保证更弱；HDMI、采集卡会看到背景和时钟。
+- **幕帘是纯色，不是半透明遮罩**：`veilColor` 没有 alpha；gamma 表没有空间信息，无法在幕帘上显示文字、图片、时钟或进度消息。
+- **硬件输出不在保证范围内**：gamma 改的是系统合成后的显示输出，HDMI、采集卡等直接读取信号的通路可能仍看到真实画面。
 - **挡不住物理动作**：电源键、长按强关、USB 设备接入不在事件流里。合盖运行只申请防休眠断言，真实行为由 macOS 电源策略决定。
 - **合成事件需要来源 PID**：来源 PID 为 0 且 HID stateID 为 1 的事件按物理输入处理；带来源 PID、非 HID state 或带软件 userData 标记的事件按合成/远控输入处理。Agent 应通过 `CGEventSource` 投递点击和键盘。
 - **远程兼容不是安全边界**：进程名单和 HID 设备识别用于兼容，不用于防伪；同一用户下的程序可以改名或直接投递合成事件。无法取得设备身份的虚拟 HID 输入在远程模式下仍按物理输入拦截，若某个远控工具的键盘仍不可用，`doctor` 的 `remote_hid_spi` 和进程列表可用于排查。
 - **手势按模式处理**：严格模式下合成触控板手势也会被拦截；远程兼容模式下系统手势放行，Agent 仍应使用点击、键盘和截图。
 - **自动化不会自动解锁**：空闲、定时和倒计时只负责起幕或发起 Touch ID。
 - **失败不会自动撤幕**：tap 失效或权限撤销时画面仍保持遮挡，但物理输入可能已经不被拦截；这是严格保持幕帘的代价，应急出口是 `panic` 或结束进程。
-- **锁屏会暂时让出画面**：锁屏/切换用户时覆盖层会先移除，让系统登录界面可见；幕帘状态保持为开启，解锁后重建。这不是 `veil_off`，桌面不会在锁屏期间露出。
+- **锁屏会暂时撤销幕帘**：锁屏/切换用户时 gamma 会恢复，让系统登录界面可见；幕帘状态保持为开启，解锁后立即重新涂黑。这不是 `veil_off`，但登录界面期间桌面可见。
 - **审计不是防篡改**：哈希链能发现中途修改、删除和损坏，不能防同一用户重写整份文件或截断末尾。
 
 ## 设计与可靠性
 
-权限只授予 `auleumd` 一处；Agent 通过 `auleumctl` 连接本地 socket，自身不持有屏幕录制权限。输入拦截、gamma 补涂、展示窗口、采集 broker 和 Touch ID 都在同一个常驻进程内。
+权限只授予 `auleumd` 一处；Agent 通过 `auleumctl` 连接本地 socket，自身不持有屏幕录制权限。输入拦截、gamma 补涂、采集 broker 和 Touch ID 都在同一个常驻进程内。
 
-单实例、LaunchAgent、录制分片、审计哈希链、稳定屏幕身份、混合多屏先遮后换、gamma 精度、崩溃恢复、tap 失效 watchdog、主线程心跳和失败保持幕帘等设计见 [docs/architecture.md](docs/architecture.md)。
+单实例、LaunchAgent、录制分片、审计哈希链、稳定屏幕身份、多屏热插拔先遮后换、gamma 精度、崩溃恢复、tap 失效 watchdog、主线程心跳和失败保持幕帘等设计见 [docs/architecture.md](docs/architecture.md)。
 
 ## 相关项目
 
@@ -338,7 +257,7 @@ auleumctl message --clear
 ./Scripts/test.sh
 ```
 
-只依赖 Command Line Tools；脚本会处理 Swift Testing 宏插件路径，用 Xcode 工具链时也可以直接 `swift test`。最近一次源码测试：**122 tests / 20 suites**。仓库不包含 CI；发布和产物校验走本地脚本。
+只依赖 Command Line Tools；脚本会处理 Swift Testing 宏插件路径，用 Xcode 工具链时也可以直接 `swift test`。最近一次源码测试：**93 tests / 14 suites**。仓库不包含 CI；发布和产物校验走本地脚本。
 
 测试机为 Apple M1、双屏、macOS 27.2；代码目标 macOS 14+，但 macOS 14/15 的 gamma、权限面板和 ScreenCaptureKit 行为仍需单独实测。历史验证记录见 [docs/verification.md](docs/verification.md)。
 

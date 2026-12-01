@@ -5,11 +5,17 @@ import AuleumKit
 /// 只接受至少包含 Control / Option / Command 之一的组合，避免和普通输入冲突。
 final class HotkeyRecorderButton: NSButton {
     var onCapture: ((HotkeyBinding) -> Void)?
+    var onRecordingStateChange: ((Bool) -> Void)?
 
     var binding: HotkeyBinding {
         didSet { updateTitle() }
     }
-    private var isRecording = false
+    private(set) var isRecording = false {
+        didSet {
+            guard oldValue != isRecording else { return }
+            onRecordingStateChange?(isRecording)
+        }
+    }
 
     init(binding: HotkeyBinding) {
         self.binding = binding
@@ -35,8 +41,7 @@ final class HotkeyRecorderButton: NSButton {
             return
         }
         if event.keyCode == 53 {
-            isRecording = false
-            updateTitle()
+            cancelRecording()
             return
         }
         guard !isModifierOnly(event.keyCode) else { return }
@@ -62,6 +67,21 @@ final class HotkeyRecorderButton: NSButton {
         title = "请按组合键…"
         applyStyle()
         window?.makeFirstResponder(self)
+    }
+
+    /// 点击别处、关闭窗口或按 Esc 都视为取消，并恢复原快捷键显示。
+    private func cancelRecording() {
+        guard isRecording else { return }
+        isRecording = false
+        updateTitle()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            cancelRecording()
+        }
+        return resigned
     }
 
     private func updateTitle() {

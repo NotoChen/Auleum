@@ -48,6 +48,9 @@ final class UpdateController: @unchecked Sendable {
     private var initialTimer: Timer?
     private var started = false
     private var wantsInstall = false
+    /// 已启动安装脚本。此后的检查/下载/再次安装都必须被拒绝，
+    /// 否则会把正在退出替换的进程重新写回一个“可更新”状态。
+    private var installerLaunched = false
 
     private let lastCheckKey = "io.github.notochen.auleum.lastUpdateCheck"
     private let checkInterval: TimeInterval = 6 * 60 * 60
@@ -110,6 +113,7 @@ final class UpdateController: @unchecked Sendable {
     }
 
     func check(manual: Bool) {
+        guard !installerLaunched, state.phase != .installing else { return }
         guard checkTask == nil else {
             if manual {
                 state.message = "正在检查更新…"
@@ -149,6 +153,7 @@ final class UpdateController: @unchecked Sendable {
 
     /// 用户在发现新版本后点击下载/安装。
     func installAvailable(manual: Bool = true) {
+        guard !installerLaunched, state.phase != .installing else { return }
         if staged != nil {
             wantsInstall = true
             _ = installIfPossible(manual: manual)
@@ -184,6 +189,8 @@ final class UpdateController: @unchecked Sendable {
         _ result: UpdateCheckResult,
         manual: Bool
     ) {
+        // 检查可能和安装同时进行：安装一旦开始，任何迟到的检查结果都作废。
+        guard !installerLaunched, state.phase != .installing else { return }
         switch result {
         case let .upToDate(current, latest):
             release = nil
@@ -204,6 +211,12 @@ final class UpdateController: @unchecked Sendable {
             ])
         case let .available(release):
             self.release = release
+            // 同一版本的安装包已经下载并校验过：保留 ready 状态，
+            // 不能因为一次定时复查就把可安装的包丢掉重新下载。
+            if let staged, staged.release.version == release.version {
+                finishDownload(staged, manual: manual)
+                return
+            }
             staged = nil
             state.phase = .available
             state.latestVersion = release.version.description
@@ -226,6 +239,7 @@ final class UpdateController: @unchecked Sendable {
     }
 
     private func downloadAndStage(manual: Bool) {
+        guard !installerLaunched, state.phase != .installing else { return }
         guard downloadTask == nil, let release else { return }
         state.phase = .downloading
         state.isManual = manual
@@ -264,6 +278,7 @@ final class UpdateController: @unchecked Sendable {
         _ package: StagedUpdate,
         manual: Bool
     ) {
+        guard !installerLaunched, state.phase != .installing else { return }
         staged = package
         state.phase = .ready
         state.title = "更新已下载"
@@ -287,6 +302,9 @@ final class UpdateController: @unchecked Sendable {
 
     @discardableResult
     private func installIfPossible(manual: Bool) -> Bool {
+        // 安装脚本一旦启动就不可逆；重复调用会让 onInstallScheduled
+        // 在进程退出过程中再次触发 teardown。
+        guard !installerLaunched, state.phase != .installing else { return false }
         guard let staged else {
             state.message = "更新还没有下载完成"
             state.phase = .failed
@@ -304,6 +322,8 @@ final class UpdateController: @unchecked Sendable {
 
         do {
             _ = try UpdateInstaller.install(staged)
+            installerLaunched = true
+            self.staged = nil
             state.phase = .installing
             state.canInstall = false
             state.message = "正在安装并重启…"

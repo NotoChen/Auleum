@@ -83,7 +83,12 @@ public enum InputPolicy {
             return true
         case .remoteProcess, .virtualDevice:
             return remoteMode
-        case .synthetic, .deniedProcess, .deniedVirtualDevice:
+        case .deniedVirtualDevice:
+            // Karabiner/pqrs 重映射的是本机物理键盘，用户坐在电脑前
+            // 却按不出 Esc 的体验不可接受。该路径只发起验证，仍要过
+            // Touch ID/密码，不存在提权风险。
+            return true
+        case .synthetic, .deniedProcess:
             return false
         }
     }
@@ -107,11 +112,13 @@ public enum InputPolicy {
                 // 系统密码面板需要物理键盘和鼠标。远程模式下也允许已知远控
                 // 来源输入密码；普通合成输入仍然拦截，避免同用户 Agent 代输。
                 switch origin {
-                case .physical:
+                case .physical, .deniedVirtualDevice:
+                    // deniedVirtualDevice 是 Karabiner/pqrs 这类本机键盘
+                    // 重映射工具；挡住它会让用户无法在密码面板输入。
                     return .pass
                 case .remoteProcess, .virtualDevice:
                     return remoteMode ? .pass : .block
-                case .synthetic, .deniedProcess, .deniedVirtualDevice:
+                case .synthetic, .deniedProcess:
                     return .block
                 }
             }
@@ -223,8 +230,6 @@ public final class InputGuard {
     public var onCancelAuthentication: (() -> Void)?
     /// tap 被系统禁用且无法恢复时调用。调用方应尽快撤幕。
     public var onTapUnavailable: (() -> Void)?
-    /// 幕帘期间检测到真实 HID 输入时调用。只用于低频界面提示，不参与授权。
-    public var onPhysicalInteraction: (() -> Void)?
     /// 已知远控进程查询。由 AppDelegate 接到 RemoteProcessRegistry。
     public var remoteProcessLookup: ((Int32) -> Bool)?
     /// 已知需要拦截的虚拟 HID/重映射进程查询。
@@ -241,7 +246,6 @@ public final class InputGuard {
     }
 
     private let lock = NSLock()
-    private let interactionLock = NSLock()
     private var _isEnabled = false
     private var _remoteMode = false
     private var inputCounters = InputGuardCounters()
@@ -255,7 +259,6 @@ public final class InputGuard {
     private var escapeTap = DoubleEscapeRecognizer()
     private var failureReported = false
     private var reenableBreaker = ReenableCircuitBreaker()
-    private var lastPhysicalInteractionAt: TimeInterval = -.greatestFiniteMagnitude
 
     public init() {}
 
@@ -521,6 +524,13 @@ public final class InputGuard {
         }
 
         let enabled = isEnabled
+        // 未启用时直接放行，避免为每个事件查 IORegistry 和分类来源。
+        guard enabled else { return Unmanaged.passUnretained(event) }
+        // 修饰键本身不产生任何操作。幕帘开启瞬间如果吞掉 ⌃⌥⌘ 的 key-up，
+        // WindowServer 会认为它们仍被按住，后续远控/Agent 输入全部带修饰键。
+        if type == .flagsChanged {
+            return Unmanaged.passUnretained(event)
+        }
         let remoteMode = self.remoteMode
         let sourcePID = Int32(event.getIntegerValueField(.eventSourceUnixProcessID))
         let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
@@ -539,10 +549,6 @@ public final class InputGuard {
         let authenticationMode = authInputMode != .none
         let passwordAuthentication = authInputMode == .password
         let flags = event.flags
-
-        if enabled, origin == .physical, !authenticationMode, keyCode != 53 {
-            notifyPhysicalInteraction()
-        }
 
         let canTriggerExit = enabled && InputPolicy.canTriggerExitGesture(
             origin: origin,
@@ -748,24 +754,30 @@ public final class InputGuard {
         }
     }
 
-    private func notifyPhysicalInteraction() {
-        let now = ProcessInfo.processInfo.systemUptime
-        interactionLock.lock()
-        guard now - lastPhysicalInteractionAt >= 1 else {
-            interactionLock.unlock()
-            return
-        }
-        lastPhysicalInteractionAt = now
-        interactionLock.unlock()
-        DispatchQueue.main.async { [weak self] in
-            self?.onPhysicalInteraction?()
-        }
-    }
-
     private func resetFailure() {
         lock.lock()
         failureReported = false
         lock.unlock()
+    }
+
+    deinit {
+        // tap 的 refcon 是 passUnretained(self)：未显式 stop 就释放会悬空。
+        // 正常生命周期里 AppDelegate 会一直持有并在 teardown 调用 stop()；
+        // 这里只做线程安全的兜底，不在 deinit 里同步主队列。
+        lock.lock()
+        let primary = tap
+        let gesture = gestureTap
+        tap = nil
+        gestureTap = nil
+        lock.unlock()
+        if let primary {
+            CGEvent.tapEnable(tap: primary, enable: false)
+            CFMachPortInvalidate(primary)
+        }
+        if let gesture {
+            CGEvent.tapEnable(tap: gesture, enable: false)
+            CFMachPortInvalidate(gesture)
+        }
     }
 
 }

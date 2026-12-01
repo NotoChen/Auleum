@@ -192,7 +192,7 @@ public enum HotkeyPolicy {
         case 79: return "F18"
         case 80: return "F19"
         case 64: return "F17"
-        case 90: return "Keypad 8"
+        case 90: return "F20"
         default: return "Key \(keyCode)"
         }
     }
@@ -282,18 +282,27 @@ public final class GlobalHotkey {
             return Unmanaged.passUnretained(event)
         }
         let sourcePID = Int32(event.getIntegerValueField(.eventSourceUnixProcessID))
+        let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
+        let sourceUserData = event.getIntegerValueField(.eventSourceUserData)
         let key = event.getIntegerValueField(.keyboardEventKeycode)
-        guard HotkeyPolicy.matches(
-            eventKeyCode: key,
-            flags: event.flags,
-            sourcePID: sourcePID,
-            expectedKeyCode: keyCode,
-            expectedModifiers: modifiers
-        ) else {
+        // 与 InputGuard 使用同一套来源判定：带软件标记的合成事件不能
+        // 通过全局快捷键绕过 Agent/远控的退出策略。
+        guard sourceUserData == 0,
+              HotkeyPolicy.matches(
+                eventKeyCode: key,
+                flags: event.flags,
+                sourcePID: sourcePID,
+                sourceStateID: sourceStateID,
+                expectedKeyCode: keyCode,
+                expectedModifiers: modifiers
+              ) else {
             return Unmanaged.passUnretained(event)
         }
 
-        if type == .keyDown {
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        // 按住快捷键时的自动连发不能反复触发；起幕瞬间的连发会立刻
+        // 进入撤幕验证，用户看起来像"刚开就关"。
+        if type == .keyDown, !isRepeat {
             DispatchQueue.main.async { [weak self] in
                 self?.onPressed?()
             }

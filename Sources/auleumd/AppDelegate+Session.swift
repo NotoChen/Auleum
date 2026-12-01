@@ -28,9 +28,6 @@ extension AppDelegate {
         protectionMinutes: Int? = nil,
         scene: AuleumScene? = nil
     ) -> ControlResponse {
-        if presentationPreview.isActive {
-            presentationPreview.stop(notify: false)
-        }
         if state == .active {
             if let protectionMinutes {
                 configureProtection(
@@ -82,26 +79,6 @@ extension AppDelegate {
         guard !screens.isEmpty else {
             return .failure("没有可用的显示器，幕帘未开启")
         }
-        let profile = scene.map { config.sceneProfile(for: $0) }
-        let presentationEnabledForSession = config.presentationModeEnabled
-            && profile?.usesPresentation != false
-        let presentationScreens = screens.filter {
-            displayRole(
-                isMain: $0.isMain,
-                presentationEnabled: presentationEnabledForSession,
-                scene: scene
-            ) == .presentation
-        }
-        let blackScreens = screens.filter {
-            displayRole(
-                isMain: $0.isMain,
-                presentationEnabled: presentationEnabledForSession,
-                scene: scene
-            ) == .black
-        }
-        guard !presentationScreens.isEmpty || !blackScreens.isEmpty else {
-            return .failure("没有显示器分配到幕帘或展示角色")
-        }
         let effectiveMinutes = min(
             1440,
             max(
@@ -122,33 +99,23 @@ extension AppDelegate {
         failureAuditTimes.removeAll()
         sessionAuthPrompts = 0
         sessionAuthFailures = 0
-        activeRecordingStartedAt = nil
-        activeRecordingClient = nil
+        // 录制元数据属于录制会话，不属于幕帘会话：起幕时不能清掉，
+        // 否则正在进行的录制会失去开始时间和调用方归属。
         sessionTrigger = trigger
         sessionScene = scene
-        sessionSceneProfile = profile
-        sessionPresentationEnabled = presentationEnabledForSession
-        sessionMessageOverride = nil
-        didShowReturnHint = false
         sessionProtectionMinutes = effectiveMinutes
         protectionPrompted = false
-        if globalHotkey?.isActive != true {
+        if hotkeysNeedRestart {
             startGlobalHotkeyIfPermitted()
         }
 
         func rollback(_ message: String) -> ControlResponse {
-            presentation?.close()
             shield?.lower()
             inputGuard.setEnabled(false)
             inputGuard.stop()
-            stopPresentationTimer()
             sessionStartedAt = nil
             sessionTrigger = .manual
             sessionScene = nil
-            sessionSceneProfile = nil
-            sessionPresentationEnabled = false
-            sessionMessageOverride = nil
-            didShowReturnHint = false
             sessionProtectionMinutes = 0
             protectionDeadline = nil
             protectionPrompted = false
@@ -159,124 +126,27 @@ extension AppDelegate {
             return .failure(message)
         }
 
-        NSLog(
-            "veil.turnOn begin displays=%d presentation=%d black=%d",
-            screens.count,
-            presentationScreens.count,
-            blackScreens.count
-        )
+        NSLog("veil.turnOn begin displays=%d", screens.count)
         guard inputGuard.start() else {
             NSLog("veil.turnOn tap FAILED")
             DispatchQueue.main.async { [weak self] in
                 self?.showPermissionGuide(openSettings: true)
             }
-            return .failure("事件拦截启动失败：请在「系统设置 → 隐私与安全性 → 辅助功能」里勾选 Auleum，然后重新开启幕帘")
+            // 走同一条回滚路径：清掉已写入的会话状态和快捷键重挂，
+            // 否则失败的起幕会留下“半个会话”。
+            return rollback("事件拦截启动失败：请在「系统设置 → 隐私与安全性 → 辅助功能」里勾选 Auleum，然后重新开启幕帘")
         }
         // 先启用拦截，再铺遮挡层：铺层期间物理输入也不能漏过去。
         // 如果铺层失败，rollback 会立即停掉 tap。
         inputGuard.setEnabled(true)
 
-        var presentationStarted = false
-        var shieldStarted = false
-        if !presentationScreens.isEmpty {
-            let sceneImagePath = profile?.backgroundImagePath ?? ""
-            let effectiveImagePath = sceneImagePath.isEmpty
-                ? config.presentationImagePath
-                : sceneImagePath
-            let videoCandidate = sceneImagePath.isEmpty
-                ? config.presentationVideoPath
-                : ""
-            let effectiveVideoPath: String?
-            if videoCandidate.isEmpty {
-                effectiveVideoPath = nil
-            } else if PresentationVideoLoader.isLoadable(path: videoCandidate) {
-                effectiveVideoPath = videoCandidate
-            } else {
-                // 视频被删除或格式不再可读时不要让起幕失败，退回图片或内置背景。
-                effectiveVideoPath = nil
-                audit.write("presentation_video_unavailable", [
-                    "path": videoCandidate,
-                ])
-            }
-            let sceneClockStyle = profile?.clockStyle ?? ""
-            let effectiveClockStyle = sceneClockStyle.isEmpty
-                ? config.presentationClockStyle
-                : sceneClockStyle
-            if effectiveVideoPath == nil,
-               !effectiveImagePath.isEmpty,
-               !PresentationBackgroundLoader.isLoadable(
-                    path: effectiveImagePath
-               ) {
-                return rollback("展示模式背景图无法读取：\(effectiveImagePath)")
-            }
-            let ambientStyle = PresentationAmbientStyle.storedValue(
-                config.presentationAmbientStyle
-            )
-            presentation.hidesCursor = config.hideCursorDuringVeil
-            presentation.remoteMode = effectiveRemoteMode
-            // 真实幕帘的展示窗口不接住指针事件：物理点击由 HID tap 拦截，
-            // 远控和 Agent 的合成点击则必须真正落到下层应用。
-            presentation.blocksPointerEvents = false
-            guard presentation.show(
-                screens: presentationScreens,
-                color: AuleumColor(hex: config.veilColor) ?? .black,
-                imagePath: effectiveImagePath.isEmpty ? nil : effectiveImagePath,
-                clockStyle: PresentationClockStyle.storedValue(
-                    effectiveClockStyle
-                ),
-                imageFocus: CGPoint(
-                    x: config.presentationFocusX,
-                    y: config.presentationFocusY
-                ),
-                imageZoom: config.presentationZoom,
-                imageDim: config.presentationDim,
-                layout: PresentationLayout.storedValue(
-                    config.presentationLayout
-                ),
-                customLayout: config.presentationCustomLayout,
-                usesDefaultBackdrop: config.presentationDefaultBackdrop,
-                componentBackground: PresentationComponentBackground.storedValue(
-                    config.presentationComponentBackground
-                ),
-                widgets: PresentationClockWidgets(
-                    showsSeconds: config.presentationShowSeconds,
-                    showsLunar: config.presentationShowLunar,
-                    showsElapsed: config.presentationShowElapsed
-                ),
-                videoPath: effectiveVideoPath,
-                ambientStyle: ambientStyle,
-                status: presentationStatus()
-            ) else {
-                return rollback("展示模式窗口创建失败，幕帘未开启")
-            }
-            presentationStarted = true
-            audit.write("presentation_mode", [
-                "screens": presentationScreens.count,
-                "display_ids": presentationScreens.map { "\($0.displayID)" }.joined(separator: ","),
-                "image": effectiveImagePath.isEmpty ? "none" : effectiveImagePath,
-                "video": effectiveVideoPath ?? "none",
-                "ambient": ambientStyle.rawValue,
-                "layout": config.presentationLayout,
-                "default_backdrop": config.presentationDefaultBackdrop,
-                "component_background": config.presentationComponentBackground,
-                "scene": scene?.rawValue ?? "",
-                "message": profile?.message ?? "",
-            ])
-            NSLog("veil.turnOn presentation overlay shown")
+        shield.hidesCursor = config.hideCursorDuringVeil
+        shield.remoteMode = effectiveRemoteMode
+        shield.backgroundColor = AuleumColor(hex: config.veilColor) ?? .black
+        guard shield.raise(displayIDs: screens.map(\.displayID)) else {
+            return rollback(shield.lastError ?? "无法建立输出层黑幕，幕帘未开启")
         }
-        if !blackScreens.isEmpty {
-            shield.hidesCursor = config.hideCursorDuringVeil
-            shield.remoteMode = effectiveRemoteMode
-            shield.backgroundColor = AuleumColor(hex: config.veilColor) ?? .black
-            guard shield.raise(displayIDs: blackScreens.map(\.displayID)) else {
-                let error = shield.lastError ?? "无法建立输出层黑幕，幕帘未开启"
-                return rollback(
-                    presentationStarted ? "\(error)；展示窗口已回滚" : error
-                )
-            }
-            shieldStarted = true
-            NSLog("veil.turnOn shield raised")
-        }
+        NSLog("veil.turnOn shield raised")
 
         sentinel.preventsClamshellSleep = config.clamshellModeEnabled
         sentinel.enable()
@@ -285,11 +155,6 @@ extension AppDelegate {
         // 否则远控端的键盘输入没有可接收的下层应用。
         relinquishFocusForRemoteMode()
         healthWatchdog?.start()
-        if presentationStarted {
-            startPresentationTimer()
-        } else {
-            stopPresentationTimer()
-        }
         configureProtection(
             minutes: effectiveMinutes,
             auditReason: "session_start_\(trigger.rawValue)"
@@ -297,12 +162,10 @@ extension AppDelegate {
         updateStatusItem()
         audit.write("veil_on", [
             "displays": screens.count,
-            "presentation_displays": presentationStarted ? presentationScreens.count : 0,
-            "black_displays": shieldStarted ? blackScreens.count : 0,
+            "black_displays": screens.count,
             "trigger": trigger.rawValue,
             "scene": scene?.rawValue ?? "",
             "protection_minutes": effectiveMinutes,
-            "scene_message": profile?.message ?? "",
             "remote_mode": effectiveRemoteMode,
             "remote_tools": remoteToolsSummary,
         ])
@@ -321,8 +184,7 @@ extension AppDelegate {
 
         return ControlResponse(ok: true, message: "幕帘已开启", data: [
             "displays": "\(screens.count)",
-            "presentation_displays": "\(presentationStarted ? presentationScreens.count : 0)",
-            "black_displays": "\(shieldStarted ? blackScreens.count : 0)",
+            "black_displays": "\(screens.count)",
             "trigger": trigger.rawValue,
             "scene": scene?.rawValue ?? "",
             "protection_minutes": "\(effectiveMinutes)",
@@ -354,14 +216,12 @@ extension AppDelegate {
         protectionItem?.cancel()
         protectionItem = nil
         protectionDeadline = nil
-        stopPresentationTimer()
         // 先恢复屏幕，再放行物理输入。反过来会留下几毫秒“看不见但能点”的窗口。
-        presentation?.close()
         shield.lower()
         inputGuard.setEnabled(false)
         inputGuard.stop()
         sentinel.disable()
-        if globalHotkey?.isActive != true {
+        if hotkeysNeedRestart {
             startGlobalHotkeyIfPermitted()
         }
         screensAsleepWithClamshell = false
@@ -377,13 +237,11 @@ extension AppDelegate {
         )
         sessionTrigger = .manual
         sessionScene = nil
-        sessionSceneProfile = nil
-        sessionPresentationEnabled = false
-        sessionMessageOverride = nil
-        didShowReturnHint = false
         sessionProtectionMinutes = 0
         protectionPrompted = false
         maybeInstallUpdateAfterIdle()
+        // 关闭开机自启的延后退出要等幕帘真正撤下后才能执行。
+        terminateForManagedAgentIfIdle()
     }
 
     func finishSession(reason: String,
@@ -409,7 +267,8 @@ extension AppDelegate {
         audit.flush()
     }
 
-    /// 没有可用验证方式时保持幕帘，并给出可操作的提示。
+    /// 没有可用验证方式时保持幕帘。gamma 幕帘不能显示文字，
+    /// 只记录审计并在日志里留下可操作提示。
     private func keepVeilWithoutAuthentication(trigger: ExitTrigger,
                                                remoteRequest: Bool = false) {
         audit.write("biometrics_unavailable", [
@@ -418,7 +277,6 @@ extension AppDelegate {
             "password_fallback": config.allowPasswordFallback ? "enabled" : "disabled",
             "remote_input": remoteRequest,
         ])
-        guard presentation?.isActive == true else { return }
         let hint: String
         if remoteRequest, !config.allowPasswordFallback {
             hint = "远控输入需要密码验证；请开启密码兜底、在本机用 Touch ID，或用 auleumctl panic 应急撤幕"
@@ -427,7 +285,7 @@ extension AppDelegate {
         } else {
             hint = "Touch ID 不可用；可在设置中开启密码验证，或使用 auleumctl panic 应急撤幕"
         }
-        presentation.showReturnHint(hint)
+        NSLog("Auleum: %@", hint)
     }
 
     /// 双击/长按 Esc、再次按起幕快捷键或 auleumctl off：
@@ -486,26 +344,10 @@ extension AppDelegate {
         let generation = authGeneration
         authMethod = method
         updateStatusItem()
-        if presentation?.isActive == true {
-            presentation.hideForAuth()
-            let authHint: String
-            if method == .touchID {
-                authHint = remoteRequest && !config.allowPasswordFallback
-                    ? "远控模式下 Touch ID 无法完成；开启密码验证后可在远控端撤幕"
-                    : "等待 Touch ID 验证…"
-            } else {
-                authHint = "在系统面板中输入登录密码…"
-            }
-            presentation.showReturnHint(authHint, duration: 30)
-        }
         if shield.isUp, !shield.demoteForAuth() {
             // 降层失败：回到未认证状态，不要在幕帘后面留下半个认证界面。
             state = .active
             inputGuard.setAuthenticationMode(false)
-            if presentation?.isActive == true {
-                presentation.hideReturnHint(animated: false)
-                presentation.restoreAfterAuth()
-            }
             updateStatusItem()
             refreshVeilHealth()
             audit.write("auth_aborted", [
@@ -527,7 +369,6 @@ extension AppDelegate {
         case .password:
             // 系统密码面板需要物理键盘和鼠标；合成输入已经在 tap 里拦截。
             inputGuard.setPasswordAuthenticationMode(true)
-            presentation?.revealCursorForAuth()
             shield.revealCursorForAuth()
         }
         sessionAuthPrompts += 1
@@ -588,16 +429,6 @@ extension AppDelegate {
         authCard = nil
         state = .active
         inputGuard.setAuthenticationMode(false)
-        if presentation?.isActive == true {
-            presentation.hideReturnHint(animated: false)
-            presentation.restoreAfterAuth()
-            presentation.showReturnHint(
-                method == .password
-                    ? "密码验证未通过 · 再按 Esc 重试"
-                    : "Touch ID 未通过 · 再按 Esc 重试",
-                duration: 8
-            )
-        }
         if shield.isUp {
             shield.restoreLevel()
         }
@@ -626,7 +457,7 @@ extension AppDelegate {
         }
     }
 
-    /// 从 Touch ID 卡片切换到系统密码面板，不撤幕、不恢复覆盖层。
+    /// 从 Touch ID 卡片切换到系统密码面板，不撤幕、不关闭认证黑窗。
     private func startPasswordFallback(trigger: ExitTrigger,
                                        previousGeneration: UInt64,
                                        context: LAContext) {
@@ -641,14 +472,6 @@ extension AppDelegate {
         authCard = nil
         authMethod = .password
         inputGuard.setPasswordAuthenticationMode(true)
-        if presentation?.isActive == true {
-            presentation.hideReturnHint(animated: false)
-            presentation.showReturnHint(
-                "在系统面板中输入登录密码…",
-                duration: 30
-            )
-        }
-        presentation?.revealCursorForAuth()
         shield.revealCursorForAuth()
         sessionAuthPrompts += 1
         audit.write("auth_prompt", [
@@ -681,13 +504,6 @@ extension AppDelegate {
         authCard = nil
         state = .active
         inputGuard.setAuthenticationMode(false)
-        if presentation?.isActive == true {
-            presentation.hideReturnHint(animated: false)
-            presentation.restoreAfterAuth()
-            if !systemAsleep, !sessionInactive {
-                presentation.showReturnHint("已取消验证 · 幕帘保持", duration: 5)
-            }
-        }
         if shield.isUp {
             shield.restoreLevel()
         }
@@ -725,52 +541,30 @@ extension AppDelegate {
     }
 
     func protectionExpired() {
-        guard veilOn, state == .active, !protectionPrompted else { return }
+        guard veilOn else { return }
+        guard state == .active else {
+            // 到期的瞬间可能正在验证。不能把事件丢掉，否则用户取消验证后
+            // 保护时长已经结束，却永远等不到下一次到期。验证期间每秒复查。
+            guard !protectionPrompted else { return }
+            let item = DispatchWorkItem { [weak self] in
+                self?.protectionExpired()
+            }
+            protectionItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: item)
+            return
+        }
+        guard !protectionPrompted else { return }
         protectionPrompted = true
         audit.write("protection_elapsed", [
             "minutes": sessionProtectionMinutes,
             "trigger": sessionTrigger.rawValue,
         ])
-        presentation?.update(status: presentationStatus())
         requestExit(trigger: .protection)
     }
 
     func protectionRemainingSeconds() -> Int {
         guard let protectionDeadline else { return 0 }
         return max(0, Int(protectionDeadline.timeIntervalSinceNow.rounded(.up)))
-    }
-
-    func presentationStatus() -> PresentationStatus {
-        var status = PresentationClockFormatter.status(
-            at: Date(),
-            startedAt: sessionStartedAt,
-            messageText: sessionMessageOverride ?? sessionSceneProfile?.message ?? ""
-        )
-        if let profile = sessionSceneProfile,
-           profile.showsReturnTime,
-           let protectionDeadline {
-            let components = Calendar.current.dateComponents(
-                [.hour, .minute],
-                from: protectionDeadline
-            )
-            status.returnText = String(
-                format: "预计 %02d:%02d 回来",
-                components.hour ?? 0,
-                components.minute ?? 0
-            )
-        }
-        let elapsed = status.elapsedText
-        if let protectionDeadline {
-            let remaining = Int(protectionDeadline.timeIntervalSinceNow.rounded(.up))
-            if remaining > 0 {
-                status.elapsedText = "\(elapsed) · 剩余 \(elapsedText(TimeInterval(remaining)))"
-            } else {
-                status.elapsedText = protectionPrompted
-                    ? "已到保护时长 · 等待 Touch ID"
-                    : "已到保护时长"
-            }
-        }
-        return status
     }
 
     func elapsedText(_ seconds: TimeInterval) -> String {
@@ -782,61 +576,5 @@ extension AppDelegate {
             return String(format: "%d:%02d:%02d", hours, minutes, secs)
         }
         return String(format: "%02d:%02d", minutes, secs)
-    }
-
-    /// 后台预热起幕要用的背景图，避免第一次起幕在主线程同步解码。
-    /// 只预热全局图和当前场景图；把所有场景图都塞进缓存会互相挤掉。
-    func prewarmPresentationBackground() {
-        guard config.presentationModeEnabled else { return }
-        let screens = ScreenInventory.current()
-        guard !screens.isEmpty else { return }
-        // 和 turnOn 用同一套屏幕角色，否则会把黑幕屏的最大分辨率当成
-        // 预热目标，缓存命中不了真正要显示的展示屏。
-        let presentationEnabled = veilOn
-            ? sessionPresentationEnabled
-            : config.presentationModeEnabled
-        let presentationScreens = screens.filter {
-            displayRole(
-                isMain: $0.isMain,
-                presentationEnabled: presentationEnabled,
-                scene: sessionScene
-            ) == .presentation
-        }
-        guard !presentationScreens.isEmpty else { return }
-        let target = PresentationBackgroundLoader.recommendedPixelSize(
-            for: presentationScreens
-        )
-        var paths = Set<String>()
-        if !config.presentationImagePath.isEmpty {
-            paths.insert(config.presentationImagePath)
-        }
-        if let sessionScene {
-            let path = config.sceneProfile(for: sessionScene)
-                .backgroundImagePath
-            if !path.isEmpty {
-                paths.insert(path)
-            }
-        }
-        for path in paths {
-            PresentationBackgroundLoader.prewarm(
-                path: path,
-                maxPixelSize: target
-            )
-        }
-    }
-
-    func startPresentationTimer() {
-        stopPresentationTimer()
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self, self.veilOn else { return }
-            self.presentation?.update(status: self.presentationStatus())
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        presentationTimer = timer
-    }
-
-    func stopPresentationTimer() {
-        presentationTimer?.invalidate()
-        presentationTimer = nil
     }
 }

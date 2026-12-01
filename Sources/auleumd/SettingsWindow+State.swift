@@ -36,68 +36,17 @@ extension SettingsWindowController {
                 ? .on
                 : .off
         }
-        presentationSwitch.state = config.presentationModeEnabled ? .on : .off
-        mainRolePopup.selectItem(
-            at: AuleumDisplayRole.allCases.firstIndex(
-                of: AuleumDisplayRole.storedValue(config.mainDisplayRole)
-            ) ?? 0
-        )
-        secondaryRolePopup.selectItem(
-            at: AuleumDisplayRole.allCases.firstIndex(
-                of: AuleumDisplayRole.storedValue(config.secondaryDisplayRole)
-            ) ?? 0
-        )
-        focusXField.value = config.presentationFocusX
-        focusYField.value = config.presentationFocusY
-        zoomField.value = config.presentationZoom
-        dimField.value = config.presentationDim
-        presentationImagePath = config.presentationImagePath
-        presentationVideoPath = config.presentationVideoPath
-        presentationAmbientStyle = PresentationAmbientStyle.storedValue(
-            config.presentationAmbientStyle
-        )
-        let layout = PresentationLayout.storedValue(config.presentationLayout)
-        presentationLayoutControl.selectedSegment =
-            PresentationLayout.allCases.firstIndex(of: layout) ?? 0
-        let componentStyle = PresentationComponentBackground.storedValue(
-            config.presentationComponentBackground
-        )
-        presentationComponentControl.selectedSegment =
-            PresentationComponentBackground.allCases.firstIndex(
-                of: componentStyle
-            ) ?? 0
-        draftCustomLayout = config.presentationCustomLayout.sanitized()
-        defaultBackdropSwitch.state = config.presentationDefaultBackdrop
-            ? .on
-            : .off
-        presentationSecondsSwitch.state = config.presentationShowSeconds ? .on : .off
-        presentationLunarSwitch.state = config.presentationShowLunar ? .on : .off
-        presentationElapsedSwitch.state = config.presentationShowElapsed ? .on : .off
-        let clockStyle = PresentationClockStyle.storedValue(
-            config.presentationClockStyle
-        )
-        clockStylePicker.selectedStyle = clockStyle
-        presentationImageLabel.stringValue = presentationImagePath.isEmpty
-            ? "纯色背景"
-            : URL(fileURLWithPath: presentationImagePath).lastPathComponent
-        presentationVideoLabel.stringValue = presentationVideoPath.isEmpty
-            ? "未选择"
-            : URL(fileURLWithPath: presentationVideoPath).lastPathComponent
         loadSceneProfiles()
         hotkeyButton.binding = HotkeyBinding(
             keyCode: config.hotkeyKeyCode,
             modifiers: CGEventFlags(rawValue: config.hotkeyModifiers)
         )
         diagnosticsHotkeyValue.stringValue = hotkeyDisplay
-        diagnosticsModeValue.stringValue = config.presentationModeEnabled
-            ? "展示模式 · \(clockStyle.displayName)"
-            : "输出层 gamma"
+        diagnosticsModeValue.stringValue = "输出层 gamma"
         diagnosticsRemoteValue.stringValue = config.remoteCompatibilityEnabled
             ? (config.remoteAutoDetectEnabled ? "自动识别" : "手动")
             : "关闭"
-        refreshPresentationPreview()
         updateAutomationControls()
-        updatePresentationControls()
         updateDirtyState()
     }
 
@@ -156,6 +105,12 @@ extension SettingsWindowController {
             [weak self] event in
             guard let self,
                   event.window === self.window else {
+                return event
+            }
+            // 录制快捷键时，Esc、⌘S 和 ⌘1–⌘9 都属于录制器，
+            // 不能被设置窗口的快捷键抢先处理。
+            if self.hotkeyButton.isRecording
+                || self.sceneHotkeyButton.isRecording {
                 return event
             }
             let flags = event.modifierFlags.intersection(
@@ -248,25 +203,6 @@ extension SettingsWindowController {
             }
         }
         updated.sceneHotkeys = customSceneHotkeys
-        updated.presentationModeEnabled = presentationSwitch.state == .on
-        updated.presentationImagePath = presentationImagePath
-        updated.presentationVideoPath = presentationVideoPath
-        updated.presentationAmbientStyle = presentationAmbientStyle.rawValue
-        updated.presentationClockStyle = selectedClockStyle.rawValue
-        updated.presentationLayout = selectedPresentationLayout.rawValue
-        updated.presentationCustomLayout = draftCustomLayout.sanitized()
-        updated.presentationComponentBackground =
-            selectedComponentBackground.rawValue
-        updated.presentationDefaultBackdrop = defaultBackdropSwitch.state == .on
-        updated.presentationShowSeconds = presentationSecondsSwitch.state == .on
-        updated.presentationShowLunar = presentationLunarSwitch.state == .on
-        updated.presentationShowElapsed = presentationElapsedSwitch.state == .on
-        updated.mainDisplayRole = selectedRole(mainRolePopup).rawValue
-        updated.secondaryDisplayRole = selectedRole(secondaryRolePopup).rawValue
-        updated.presentationFocusX = focusXField.value
-        updated.presentationFocusY = focusYField.value
-        updated.presentationZoom = zoomField.value
-        updated.presentationDim = dimField.value
         updated.hotkeyKeyCode = hotkeyButton.binding.keyCode
         updated.hotkeyModifiers = hotkeyButton.binding.modifiers.rawValue
         return updated
@@ -284,27 +220,6 @@ extension SettingsWindowController {
             return false
         }
         window?.makeFirstResponder(nil)
-        let imagePath = presentationImagePath
-        let videoPath = presentationVideoPath
-        if presentationSwitch.state == .on {
-            if !videoPath.isEmpty,
-               !PresentationVideoLoader.isLoadable(path: videoPath) {
-                presentAlert(
-                    title: "背景视频无法读取",
-                    message: "请选择有效的视频文件，或清除路径改用图片或默认背景。"
-                )
-                return false
-            }
-            if videoPath.isEmpty,
-               !imagePath.isEmpty,
-               !PresentationBackgroundLoader.isLoadable(path: imagePath) {
-                presentAlert(
-                    title: "背景图无法读取",
-                    message: "请选择有效的图片文件，或清除路径改用纯色背景。"
-                )
-                return false
-            }
-        }
         if !hotkeyButton.binding.isValid {
             presentAlert(
                 title: "快捷键不可用",
@@ -342,23 +257,9 @@ extension SettingsWindowController {
         }
 
         let updated = draftConfig()
-        for scene in AuleumScene.allCases {
-            let profile = updated.sceneProfile(for: scene)
-            guard profile.usesPresentation,
-                  !profile.backgroundImagePath.isEmpty,
-                  !PresentationBackgroundLoader.isLoadable(
-                    path: profile.backgroundImagePath
-                  ) else {
-                continue
-            }
-            presentAlert(
-                title: "场景背景图无法读取",
-                message: "「\(scene.title)」的背景图不可用，请重新选择或改为跟随全局背景。"
-            )
-            return false
-        }
 
         let wantsLaunchAtLogin = launchAtLoginSwitch.state == .on
+        var disabledManagedLaunchAgent = false
         if wantsLaunchAtLogin != launchAtLoginInitial {
             let executable = Bundle.main.executablePath
                 ?? CommandLine.arguments[0]
@@ -377,6 +278,11 @@ extension SettingsWindowController {
                 "enabled": wantsLaunchAtLogin,
                 "executable": executable,
             ])
+            if !wantsLaunchAtLogin, LaunchAgent.isManagedByLaunchd {
+                // uninstall() 只删 plist，不 bootout 当前 job（那会杀死自己）。
+                // 配置保存完成后再交给上层在空闲时正常退出。
+                disabledManagedLaunchAgent = true
+            }
         }
 
         if let error = updated.save() {
@@ -387,6 +293,9 @@ extension SettingsWindowController {
         hasLoadedValues = true
         updateDirtyState()
         onSave?(updated)
+        if disabledManagedLaunchAgent {
+            onDisableLaunchAtLogin?()
+        }
         return true
     }
 
@@ -400,8 +309,8 @@ extension SettingsWindowController {
         stopPermissionPolling()
         stopDirtyTracking()
         stopKeyboardMonitor()
-        presentationPreview.setVideoPlayback(active: false)
-        scenePreview.setVideoPlayback(active: false)
+        // 结束快捷键录制；resignFirstResponder 会恢复全局/场景快捷键。
+        window?.makeFirstResponder(nil)
         window?.orderOut(nil)
     }
 

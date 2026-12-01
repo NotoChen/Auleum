@@ -33,18 +33,18 @@ extension AppDelegate {
             date: now
         )
         if scheduleInside {
-            if !scheduleWasInside,
-               state == .idle,
-               controlServerReady,
-               !presentationPreview.isActive,
-               now >= automationRetryAfter {
-                scheduleWasInside = true
-                if !startAutomationVeil(trigger: .schedule) {
-                    scheduleWasInside = false
-                }
-            } else if !scheduleWasInside {
-                if state.isOn || now < automationRetryAfter {
+            if !scheduleWasInside {
+                if state.isOn {
+                    // 时间窗开始时幕帘已经开着（手动/场景/正在验证），
+                    // 本次窗口视为已处理，避免撤幕后又被立刻重新起幕。
                     scheduleWasInside = true
+                } else if state == .idle,
+                          controlServerReady,
+                          NSApp.modalWindow == nil,
+                          now >= automationRetryAfter {
+                    // 只有真正起幕成功才标记已进入窗口；失败时保持未进入，
+                    // automationRetryAfter 到期后继续重试。
+                    scheduleWasInside = startAutomationVeil(trigger: .schedule)
                 }
             }
         } else if scheduleWasInside {
@@ -59,7 +59,7 @@ extension AppDelegate {
 
         guard state == .idle,
               controlServerReady,
-              !presentationPreview.isActive,
+              NSApp.modalWindow == nil,
               AuleumAutomationPolicy.shouldStartForIdle(
                 enabled: config.idleAutoVeilEnabled,
                 idleSeconds: idleSeconds,

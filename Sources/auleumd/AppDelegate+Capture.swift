@@ -1,11 +1,22 @@
 import AppKit
 import AuleumKit
 
+/// 采集参数的解析错误。区域写错时明确报错，而不是悄悄截整屏。
+private enum CaptureOptionError: Error, CustomStringConvertible {
+    case invalidRegion(String)
+
+    var description: String {
+        switch self {
+        case .invalidRegion(let message): return message
+        }
+    }
+}
+
 extension AppDelegate {
     func capture(_ request: ControlRequest, peer: ProcessPeer?) -> ControlResponse {
-        let options = captureOptions(request)
         let caller = requestCaller(request, peer: peer)
         do {
+            let options = try captureOptions(request)
             if request.allDisplays == true {
                 let fallback = defaultOutputURL(extension: "png").deletingLastPathComponent()
                 let dir = request.out.map { URL(fileURLWithPath: $0).deletingLastPathComponent() } ?? fallback
@@ -66,10 +77,10 @@ extension AppDelegate {
     func recordStart(_ request: ControlRequest, peer: ProcessPeer?) -> ControlResponse {
         guard !recorder.isRecording else { return .failure("已经在录制") }
         let out = request.out ?? defaultOutputURL(extension: "mp4").path
-        let options = captureOptions(request)
         let veilState = veilStateString()
         let caller = requestCaller(request, peer: peer)
         do {
+            let options = try captureOptions(request)
             if let displayID = request.displayID {
                 try broker.startRecording(
                     recorder,
@@ -91,9 +102,12 @@ extension AppDelegate {
                 "bitrate": options.bitrate,
                 "veil": veilState,
             ].merging(callerAudit(request, peer: peer)) { _, new in new })
-            activeRecordingStartedAt = Date()
-            activeRecordingClient = caller
-            updateStatusItem()
+            // 控制面回调在并发队列上，录制元数据只能在主线程读写。
+            onMain {
+                self.activeRecordingStartedAt = Date()
+                self.activeRecordingClient = caller
+                self.updateStatusItem()
+            }
             return ControlResponse(ok: true, message: "开始录制", data: [
                 "path": out,
                 "fps": "\(options.fps)",
@@ -101,41 +115,69 @@ extension AppDelegate {
                 "caller": caller ?? "unknown",
             ])
         } catch {
-            updateStatusItem()
-            audit.write("record_failed", ["error": "\(error)"])
+            onMain {
+                self.updateStatusItem()
+                self.audit.write("record_failed", ["error": "\(error)"])
+            }
             return .failure("录制启动失败：\(error)")
         }
     }
 
     func recordStop() -> ControlResponse {
         do {
-            let frames = recorder.snapshot().framesAppended
-            let url = try recorder.stop()
-            let client = activeRecordingClient
-            activeRecordingStartedAt = nil
-            activeRecordingClient = nil
-            updateStatusItem()
-            audit.write("record_stop", [
-                "path": url.path,
-                "frames": frames,
-                "client": client ?? "unspecified",
-            ])
-            maybeInstallUpdateAfterIdle()
-            return ControlResponse(ok: true, message: "录制结束", data: ["path": url.path, "frames": "\(frames)"])
+            let result = try recorder.stop()
+            // 收尾可能耗时数十秒；状态、审计和自动更新检查都回到主线程，
+            // 帧数随 stop 返回，不会和下一段录制的计数混淆。
+            return onMain {
+                let client = self.activeRecordingClient
+                self.activeRecordingStartedAt = nil
+                self.activeRecordingClient = nil
+                self.updateStatusItem()
+                self.audit.write("record_stop", [
+                    "path": result.url.path,
+                    "frames": result.frames,
+                    "client": client ?? "unspecified",
+                ])
+                self.maybeInstallUpdateAfterIdle()
+                self.terminateForManagedAgentIfIdle()
+                return ControlResponse(ok: true, message: "录制结束", data: [
+                    "path": result.url.path,
+                    "frames": "\(result.frames)",
+                ])
+            }
         } catch {
-            updateStatusItem()
-            audit.write("record_failed", ["error": "\(error)"])
-            return .failure("结束录制失败：\(error)")
+            return onMain {
+                self.updateStatusItem()
+                self.audit.write("record_failed", ["error": "\(error)"])
+                return .failure("结束录制失败：\(error)")
+            }
         }
     }
 
-    private func captureOptions(_ request: ControlRequest) -> CaptureOptions {
+    /// 区域参数写错时直接报错。之前会静默忽略整个 `--region` 去截整块屏，
+    /// 调用方拿到一张看似成功、内容却不对的图。
+    private func captureOptions(_ request: ControlRequest) throws -> CaptureOptions {
         var region: CGRect?
         if let raw = request.region {
-            let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-            if parts.count == 4 {
-                region = CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+            let parts = raw.split(separator: ",").map {
+                $0.trimmingCharacters(in: .whitespaces)
             }
+            let numbers = parts.compactMap(Double.init)
+            guard parts.count == 4,
+                  numbers.count == 4,
+                  numbers.allSatisfy(\.isFinite),
+                  numbers[2] > 0,
+                  numbers[3] > 0 else {
+                throw CaptureOptionError.invalidRegion(
+                    "--region 需要四个有限数字，且宽高大于 0：\(raw)"
+                )
+            }
+            region = CGRect(
+                x: numbers[0],
+                y: numbers[1],
+                width: numbers[2],
+                height: numbers[3]
+            )
         }
         return CaptureOptions(
             cursor: request.cursor ?? false,

@@ -10,7 +10,6 @@ extension AppDelegate {
             () -> (
                 veil: Bool,
                 shieldUp: Bool,
-                presentationActive: Bool,
                 recording: Bool,
                 displays: Int,
                 controlServer: Bool,
@@ -20,7 +19,6 @@ extension AppDelegate {
             (
                 self.veilOn,
                 self.shield.isUp,
-                self.presentation.isActive,
                 self.recorder.snapshot().isRecording,
                 NSScreen.screens.count,
                 self.controlServerReady,
@@ -205,7 +203,6 @@ extension AppDelegate {
             "update_auto_check": config.automaticUpdateChecksEnabled ? "on" : "off",
             "update_auto_install": config.automaticUpdateInstallsEnabled ? "on" : "off",
             "shield_up": mainState.shieldUp ? "yes" : "no",
-            "presentation_active": mainState.presentationActive ? "yes" : "no",
             "clamshell": config.clamshellModeEnabled ? "on" : "off",
             "remote_mode": settings.remoteMode ? "on" : "off",
             "remote_mode_source": settings.remoteSource,
@@ -234,9 +231,7 @@ extension AppDelegate {
             && AuleumConfig.lastLoadIssue == nil
             && !mainState.degraded
             && mainState.controlServer
-            && (!mainState.veil
-                || mainState.shieldUp
-                || mainState.presentationActive)
+            && (!mainState.veil || mainState.shieldUp)
         var finalData = data
         finalData["overall"] = checksOK ? "ok" : "failed"
         lines.append("结论：\(checksOK ? "全部关键项可用" : "存在缺失项，不能宣称可用")")
@@ -248,7 +243,9 @@ extension AppDelegate {
     }
 
     /// 只创建并立刻销毁一个 listen-only tap，用来判断事件拦截权限是否到位。
+    /// 缺辅助功能权限时创建 tap 会弹出系统 TCC 同意框，自检不能触发它。
     func canCreateTap() -> Bool {
+        guard Permissions.hasAccessibility() else { return false }
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
         guard let tap = CGEvent.tapCreate(
             tap: .cghidEventTap,
@@ -263,6 +260,7 @@ extension AppDelegate {
     }
 
     func canCreateGestureTap() -> Bool {
+        guard Permissions.hasAccessibility() else { return false }
         var mask: CGEventMask = 0
         for rawValue in InputPolicy.gestureEventRawValues {
             mask |= (CGEventMask(1) << rawValue)

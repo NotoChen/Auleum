@@ -11,8 +11,6 @@ func usage() -> Never {
                                                使用场景预设起幕
       auleumctl off                           请求解除（双击 Esc / 快捷键 → 验证）
       auleumctl remote on|off|auto|status     远程兼容：手动开/关/恢复自动识别
-      auleumctl message <text>                更新幕帘上的动态进度消息（最多 200 字）
-      auleumctl message --clear               清除动态消息，回落到场景提示
       auleumctl panic                         应急强制撤幕（不验指纹，需本地 shell）
       auleumctl status                        查看状态（JSON，含真实调用方）
       auleumctl doctor                        自检：权限 / 屏 / gamma 纯色 / tap / 审计链 / 自启
@@ -42,8 +40,12 @@ if command == "help" || args.contains("--help") || args.contains("-h") {
 }
 
 func value(for flag: String) -> String? {
-    guard let index = args.firstIndex(of: flag), args.index(after: index) < args.endIndex else { return nil }
-    return args[args.index(after: index)]
+    guard let index = args.firstIndex(of: flag),
+          args.index(after: index) < args.endIndex else { return nil }
+    let value = args[args.index(after: index)]
+    // 下一个参数还是选项，说明 flag 缺值。不能把别的选项当成值吞掉。
+    guard !value.hasPrefix("--") else { return nil }
+    return value
 }
 
 func clientName() -> String? {
@@ -53,17 +55,53 @@ func clientName() -> String? {
 
 func hasFlag(_ flag: String) -> Bool { args.contains(flag) }
 
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("\(message)\n".utf8))
+    exit(1)
+}
+
+func integerValue(for flag: String,
+                  range: ClosedRange<Int>,
+                  name: String) -> Int? {
+    guard hasFlag(flag) else { return nil }
+    guard let raw = value(for: flag) else {
+        fail("\(name) 需要一个整数")
+    }
+    guard let parsed = Int(raw), range.contains(parsed) else {
+        fail("\(name) 必须是 \(range.lowerBound)–\(range.upperBound) 的整数")
+    }
+    return parsed
+}
+
+/// `--display all` 是 capture 的整屏模式；其余值必须是明确的显示器序号，
+/// 写错时报错而不是悄悄退回 0 号屏。
+func displayIndexValue() -> Int? {
+    guard hasFlag("--display") else { return nil }
+    guard let raw = value(for: "--display") else {
+        fail("--display 需要一个整数或 all")
+    }
+    guard let parsed = Int(raw), (0...63).contains(parsed) else {
+        fail("--display 必须是 0–63 的整数，或 all")
+    }
+    return parsed
+}
+
+func displayIDValue() -> UInt32? {
+    guard hasFlag("--display-id") else { return nil }
+    guard let raw = value(for: "--display-id"),
+          let parsed = UInt32(raw), parsed > 0 else {
+        fail("--display-id 必须是 1–4294967295 的整数")
+    }
+    return parsed
+}
+
 func minutesValue() -> Int? {
     guard hasFlag("--minutes") else { return nil }
     guard let raw = value(for: "--minutes") else {
-        FileHandle.standardError.write(Data("--minutes 需要一个整数\n".utf8))
-        exit(1)
+        fail("--minutes 需要一个整数")
     }
     guard let minutes = Int(raw), (0...1440).contains(minutes) else {
-        FileHandle.standardError.write(
-            Data("--minutes 必须是 0–1440 的整数\n".utf8)
-        )
-        exit(1)
+        fail("--minutes 必须是 0–1440 的整数")
     }
     return minutes
 }
@@ -148,16 +186,6 @@ case "remote":
         exit(1)
     }
     request = ControlRequest(cmd: "remote", remote: action)
-case "message":
-    let clear = hasFlag("--clear")
-    let text = args.filter { $0 != "--clear" }.joined(separator: " ")
-    if !clear, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        FileHandle.standardError.write(
-            Data("message 需要文本或 --clear\n".utf8)
-        )
-        exit(1)
-    }
-    request = ControlRequest(cmd: "message", text: clear ? "" : text)
 case "status":
     request = ControlRequest(cmd: "status")
 case "doctor":
@@ -171,8 +199,8 @@ case "capture":
     request = ControlRequest(
         cmd: "capture",
         out: value(for: "--out"),
-        display: displayArg.flatMap(Int.init),
-        displayID: value(for: "--display-id").flatMap(UInt32.init),
+        display: all ? nil : displayIndexValue(),
+        displayID: all ? nil : displayIDValue(),
         cursor: hasFlag("--cursor"),
         region: value(for: "--region"),
         allDisplays: all,
@@ -185,10 +213,14 @@ case "record":
         request = ControlRequest(
             cmd: "record_start",
             out: value(for: "--out"),
-            display: value(for: "--display").flatMap(Int.init),
-            displayID: value(for: "--display-id").flatMap(UInt32.init),
-            fps: value(for: "--fps").flatMap(Int.init),
-            bitrate: value(for: "--bitrate").flatMap(Int.init),
+            display: displayIndexValue(),
+            displayID: displayIDValue(),
+            fps: integerValue(for: "--fps", range: 1...60, name: "--fps"),
+            bitrate: integerValue(
+                for: "--bitrate",
+                range: 0...200_000_000,
+                name: "--bitrate"
+            ),
             client: client
         )
     } else if action == "stop" {

@@ -10,10 +10,8 @@ struct DashboardSnapshot {
     var elapsed: String
     var scene: AuleumScene?
     var sceneMinutes: [AuleumScene: Int]
-    var scenePresentationLabels: [AuleumScene: String]
     var sceneHotkeys: [AuleumScene: String]
     var protectionRemaining: String?
-    var presentationLabel: String
     var hasAccessibility: Bool
     var hasScreenRecording: Bool
     var version: String
@@ -1103,8 +1101,6 @@ private final class DashboardQuickPanel: NSView {
                 sceneTiles[scene]?.update(
                     minutes: snapshot.sceneMinutes[scene]
                         ?? scene.defaultProtectionMinutes,
-                    presentationLabel: snapshot.scenePresentationLabels[scene]
-                        ?? snapshot.presentationLabel,
                     hotkey: snapshot.sceneHotkeys[scene] ?? ""
                 )
             }
@@ -1231,9 +1227,8 @@ private final class DashboardSceneTile: NSButton {
         updateAppearance()
     }
 
-    func update(minutes: Int, presentationLabel: String, hotkey: String) {
-        durationLabel.stringValue = "\(AuleumScene.durationText(minutes: minutes))"
-            + " · \(presentationLabel)"
+    func update(minutes: Int, hotkey: String) {
+        durationLabel.stringValue = AuleumScene.durationText(minutes: minutes)
         shortcutLabel.stringValue = hotkey
         shortcutLabel.isHidden = hotkey.isEmpty
     }

@@ -1,5 +1,6 @@
 import AppKit
 import AuleumKit
+import Darwin
 
 extension AppDelegate {
     // MARK: - 系统事件
@@ -63,7 +64,7 @@ extension AppDelegate {
         if veilOn {
             recoverVeilLayers()
         }
-        if globalHotkey?.isActive != true {
+        if hotkeysNeedRestart {
             startGlobalHotkeyIfPermitted()
         }
     }
@@ -83,7 +84,7 @@ extension AppDelegate {
     }
 
     @objc func sessionResigned() {
-        // 锁屏、快速切换用户或注销时保留幕帘状态，但先移除覆盖层，
+        // 锁屏、快速切换用户或注销时保留幕帘状态，但先恢复 gamma，
         // 让系统登录界面可见；解锁后由 sessionActivated 重新补涂。
         sessionInactive = true
         healthWatchdog?.stop()
@@ -96,7 +97,6 @@ extension AppDelegate {
         // 登录界面必须能接收密码；解锁后由 recoverInputGuard 重新挂 tap。
         inputGuard.setEnabled(false)
         inputGuard.stop()
-        presentation?.close()
         shield?.lower()
         audit.write("session_resigned", ["action": "veil_suspended_for_lock"])
     }
@@ -105,14 +105,14 @@ extension AppDelegate {
         sessionInactive = false
         systemAsleep = false
         guard veilOn else {
-            if globalHotkey?.isActive != true {
+            if hotkeysNeedRestart {
                 startGlobalHotkeyIfPermitted()
             }
             return
         }
         audit.write("session_activated", ["action": "veil_reapply"])
         recoverVeilLayers()
-        if globalHotkey?.isActive != true {
+        if hotkeysNeedRestart {
             startGlobalHotkeyIfPermitted()
         }
     }
@@ -181,7 +181,9 @@ extension AppDelegate {
         }
         watchdog.onMainThreadStalled = {
             NSLog("Auleum: main thread stalled; terminating to restore input and screen")
-            exit(70)
+            // 主线程卡死时不能走正常 exit：atexit/stdio 清理可能再次等主线程
+            // 或已持有的锁。直接让内核回收进程，gamma 和事件 tap 随进程退出恢复。
+            _exit(70)
         }
         healthWatchdog = watchdog
     }
@@ -210,9 +212,7 @@ extension AppDelegate {
                 "action": "veil_kept",
             ])
             markVeilDegraded(reason: reason)
-            showFailureHint(
-                "输入拦截失效；幕帘保持遮挡。请修复权限，或使用 auleumctl panic 应急撤幕"
-            )
+            NSLog("Auleum: 输入拦截失效；幕帘保持遮挡。请修复权限，或使用 auleumctl panic 应急撤幕")
         }
     }
 
@@ -223,24 +223,7 @@ extension AppDelegate {
                 "reason": reason,
                 "action": "veil_kept",
             ])
-            showFailureHint(
-                "输出层幕帘失效；幕帘状态保持并重试。请修复权限，或使用 auleumctl panic 应急撤幕"
-            )
-        }
-        markVeilDegraded(reason: reason)
-        scheduleCoverRecovery()
-    }
-
-    func handlePresentationFailure(_ reason: String) {
-        guard state.isOn, !systemAsleep, !sessionInactive else { return }
-        if shouldAuditFailure("presentation") {
-            audit.write("presentation_failure", [
-                "reason": reason,
-                "action": "veil_kept",
-            ])
-            showFailureHint(
-                "展示窗口失效；幕帘状态保持并重试。请修复权限，或使用 auleumctl panic 应急撤幕"
-            )
+            NSLog("Auleum: 输出层幕帘失效；幕帘状态保持并重试。请修复权限，或使用 auleumctl panic 应急撤幕")
         }
         markVeilDegraded(reason: reason)
         scheduleCoverRecovery()
@@ -273,11 +256,22 @@ extension AppDelegate {
         coverRecoveryAttempts = 0
         // 先把画面盖回去，再恢复物理输入拦截。
         screensChanged()
-        _ = recoverInputGuard()
+        if !recoverInputGuard(), veilOn {
+            // 恢复输入拦截失败不能静默：画面仍在，但物理输入可能已经漏过去。
+            markVeilDegraded(reason: "输入拦截未能恢复")
+            NSLog("Auleum: 输入拦截未能恢复；幕帘保持遮挡。请检查系统权限，或使用 auleumctl panic 应急撤幕")
+        }
         if veilOn {
             healthWatchdog?.start()
         }
         refreshVeilHealth()
+    }
+
+    /// 全局或任一场景快捷键失效时都需要重挂；只看全局键会漏掉唤醒后
+    /// 场景键单独失效的情况。
+    var hotkeysNeedRestart: Bool {
+        if globalHotkey?.isActive != true { return true }
+        return sceneHotkeys.values.contains { !$0.isActive }
     }
 
     /// 输入与覆盖都健康后才清除降级标记。
@@ -293,26 +287,9 @@ extension AppDelegate {
 
     func currentCoverComplete() -> Bool {
         let screens = ScreenInventory.current()
-        guard !screens.isEmpty else { return false }
-        var presentationIDs = Set<CGDirectDisplayID>()
-        var blackIDs = Set<CGDirectDisplayID>()
-        for screen in screens {
-            switch effectiveDisplayRole(isMain: screen.isMain) {
-            case .presentation:
-                presentationIDs.insert(screen.displayID)
-            case .black:
-                blackIDs.insert(screen.displayID)
-            }
-        }
-        if !presentationIDs.isEmpty,
-           !presentationIDs.isSubset(of: presentation.displayIDs) {
-            return false
-        }
-        if !blackIDs.isEmpty,
-           (!shield.isUp || !blackIDs.isSubset(of: shield.displayIDs)) {
-            return false
-        }
-        return true
+        guard !screens.isEmpty, shield.isUp else { return false }
+        let displayIDs = Set(screens.map(\.displayID))
+        return displayIDs.isSubset(of: shield.displayIDs)
     }
 
     /// 覆盖失败后最多补涂三轮（0.25s / 1s / 3s），之后等待显示器事件或下次唤醒。
@@ -359,11 +336,6 @@ extension AppDelegate {
         }
         failureAuditTimes[key] = now
         return true
-    }
-
-    func showFailureHint(_ text: String) {
-        guard presentation?.isActive == true else { return }
-        presentation.showReturnHint(text, duration: 60)
     }
 
     func veilStateString() -> String {

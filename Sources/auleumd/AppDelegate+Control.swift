@@ -82,40 +82,6 @@ extension AppDelegate {
                     data: self.remoteStatusData()
                 )
             }
-        case "message":
-            return onMain {
-                guard self.veilOn else {
-                    return .failure("幕帘未开启，没有可更新的幕帘消息")
-                }
-                let message = VeilMessagePolicy.normalized(request.text ?? "")
-                self.sessionMessageOverride = message
-                self.presentation?.update(status: self.presentationStatus())
-                let visible = self.presentation?.isActive == true
-                self.audit.write("veil_message", [
-                    "chars": message?.count ?? 0,
-                    "visible": visible,
-                ])
-                if let message {
-                    return ControlResponse(
-                        ok: true,
-                        message: visible
-                            ? "幕帘消息已更新"
-                            : "幕帘消息已记录；当前为输出层幕帘，不会显示文字",
-                        data: [
-                            "chars": "\(message.count)",
-                            "visible": visible ? "yes" : "no",
-                        ]
-                    )
-                }
-                return ControlResponse(
-                    ok: true,
-                    message: visible ? "已清除动态消息" : "已清除动态消息；当前为输出层幕帘",
-                    data: [
-                        "chars": "0",
-                        "visible": visible ? "yes" : "no",
-                    ]
-                )
-            }
         case "panic":
             // 应急出口：只走本地 shell，猫不可能敲命令。用于指纹路径失效时自救。
             return onMain {
@@ -155,11 +121,8 @@ extension AppDelegate {
         let recording = recorder.snapshot()
         let inputStats = inputGuard.counters()
         let screens = ScreenInventory.current()
-        let presentationIDs = screens.filter {
-            effectiveDisplayRole(isMain: $0.isMain) == .presentation
-        }.map(\.displayID)
-        let blackIDs = screens.filter {
-            effectiveDisplayRole(isMain: $0.isMain) == .black
+        let coveredIDs = screens.filter {
+            shield.displayIDs.contains($0.displayID)
         }.map(\.displayID)
         let hotkeyText = HotkeyPolicy.displayString(
             keyCode: config.hotkeyKeyCode,
@@ -173,15 +136,13 @@ extension AppDelegate {
             "veil": veilOn ? "on" : "off",
             "displays": "\(NSScreen.screens.count)",
             "display_ids": screens.map { "\($0.displayID)" }.joined(separator: ","),
-            "presentation_display_ids": presentationIDs.map(String.init).joined(separator: ","),
-            "black_display_ids": blackIDs.map(String.init).joined(separator: ","),
+            "black_display_ids": coveredIDs.map(String.init).joined(separator: ","),
             "auth_pending": authPending ? "yes" : "no",
             "auth_method": authPending ? authMethod.rawValue : "",
             "degraded": veilDegraded ? "yes" : "no",
             "degraded_reason": lastVeilFailureReason ?? "",
             "password_fallback": config.allowPasswordFallback ? "on" : "off",
             "password_auth": auth.canUseSystemAuthentication() ? "available" : "unavailable",
-            "veil_message": sessionMessageOverride ?? "",
             "config_issue": AuleumConfig.lastLoadIssue ?? "",
             "recording": recording.isRecording ? "yes" : "no",
             "recording_frames": "\(recording.framesAppended)",

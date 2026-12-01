@@ -36,7 +36,18 @@ public struct UpdateVersion: Comparable, CustomStringConvertible, Sendable {
         }
         components = numbers
         if pieces.count == 2, !pieces[1].isEmpty {
-            prerelease = pieces[1].split(separator: ".").map(String.init)
+            // 预发布标签会被拼进下载目录名（v<version>），只允许
+            // semver 的标识字符，避免 `/`、`..` 之类做路径穿越。
+            let labels = pieces[1].split(separator: ".")
+            guard labels.allSatisfy({ label in
+                !label.isEmpty && label.allSatisfy { character in
+                    character.isASCII
+                        && (character.isLetter || character.isNumber || character == "-")
+                }
+            }) else {
+                return nil
+            }
+            prerelease = labels.map(String.init)
         } else {
             prerelease = nil
         }

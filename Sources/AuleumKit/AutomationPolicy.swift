@@ -2,22 +2,6 @@ import CoreGraphics
 import Foundation
 import IOKit
 
-public enum AuleumDisplayRole: String, CaseIterable, Codable {
-    case black
-    case presentation
-
-    public var displayName: String {
-        switch self {
-        case .black: return "幕帘"
-        case .presentation: return "展示"
-        }
-    }
-
-    public static func storedValue(_ raw: String) -> AuleumDisplayRole {
-        AuleumDisplayRole(rawValue: raw) ?? .presentation
-    }
-}
-
 public enum AuleumTrigger: String, Codable {
     case manual
     case idle

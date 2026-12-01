@@ -28,11 +28,37 @@ public final class Shield {
     public var displayIDs: Set<CGDirectDisplayID> { targetDisplayIDs }
 
     private var demotedForAuth = false
+    private var lastPartialFailureAt: TimeInterval?
 
     public init() {}
 
     public static func supportsOutputBlackout(_ displayID: CGDirectDisplayID) -> Bool {
         DisplayBlackout.supportsBlackout(displayID)
+    }
+
+    /// 硬件镜像的从属屏不在 `NSScreen.screens` 里，但用户看到的画面同样
+    /// 来自该显示器的输出。主屏被遮挡时把从属屏一并纳入 gamma 目标，
+    /// 避免投影/镜像副屏露出桌面。从属屏写入失败不影响主屏的成败判定。
+    static func expandingHardwareMirrors(
+        of displayIDs: Set<CGDirectDisplayID>
+    ) -> Set<CGDirectDisplayID> {
+        guard !displayIDs.isEmpty else { return [] }
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else {
+            return displayIDs
+        }
+        var online = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &online, &count) == .success else {
+            return displayIDs
+        }
+        var result = displayIDs
+        for display in online.prefix(Int(count)) {
+            let master = CGDisplayMirrorsDisplay(display)
+            if master != 0, displayIDs.contains(master) {
+                result.insert(display)
+            }
+        }
+        return result
     }
 
     @discardableResult
@@ -53,8 +79,9 @@ public final class Shield {
             return false
         }
         targetDisplayIDs = targets
-        guard blackout.apply(to: Array(targets), color: backgroundColor),
-              blackout.blackedDisplayIDs == targets else {
+        let expanded = Self.expandingHardwareMirrors(of: targets)
+        guard blackout.apply(to: Array(expanded), color: backgroundColor),
+              blackout.blackedDisplayIDs.isSuperset(of: targets) else {
             let failed = targets.filter { !blackout.blackedDisplayIDs.contains($0) }
             // 不能把 sharingType=.none 的黑窗当成默认 fallback：它只覆盖尊重窗口
             // 共享排除的采集链路，不能覆盖硬件采集/私有采集路径。失败只上报，由上层保持幕帘状态。
@@ -85,11 +112,6 @@ public final class Shield {
     @discardableResult
     public func demoteForAuth() -> Bool {
         guard isUp, !demotedForAuth else { return isUp }
-        demotedForAuth = true
-
-        // gamma 只能整屏恢复；恢复后用黑窗继续盖住应用、Dock 和菜单栏，
-        // 层级留在系统 Touch ID 面板之下，保证面板可见。
-        blackout.restoreAll()
         let screens = ScreenInventory.current().filter {
             targetDisplayIDs.contains($0.displayID)
         }
@@ -97,37 +119,69 @@ public final class Shield {
             failClosed("认证前没有可用的输出层幕帘显示器")
             return false
         }
+        demotedForAuth = true
+        // 先用黑窗盖住桌面，再恢复 gamma。反过来会先恢复 gamma、后建窗，
+        // 中间有几帧直接露出桌面。
         buildAuthWindows(
             for: screens,
             level: AuthWindowLevel.value,
             ignoresMouseEvents: false
         )
+        blackout.restoreAll()
         return true
     }
 
     public func restoreLevel() {
         guard isUp, demotedForAuth else { return }
-        demotedForAuth = false
-        cursorRevealedForAuth = false
-
-        closeAuthWindows()
-        let displayIDs = Array(targetDisplayIDs)
-        if !blackout.apply(to: displayIDs, color: backgroundColor)
-            || blackout.blackedDisplayIDs != targetDisplayIDs {
+        let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
+        // 先涂回 gamma、再关认证黑窗：黑窗还盖着时恢复 gamma 不会闪，
+        // 反过来会先撤窗、后涂黑，露出桌面。
+        guard blackout.apply(to: Array(expanded), color: backgroundColor),
+              blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs) else {
+            demotedForAuth = false
             blackout.restoreAll()
             failClosed("认证结束后无法恢复输出层黑幕")
             return
         }
+        demotedForAuth = false
+        cursorRevealedForAuth = false
+        closeAuthWindows()
         applyCursorVisibility()
     }
 
     /// gamma 会在唤醒/显示器重配后被系统重置，定时补涂。
+    /// 单个显示器失败时只上报并继续重试，不能把其他健康屏幕一起撤掉。
     public func refreshBlackout() {
         guard isUp, !demotedForAuth else { return }
         if blackout.refresh() { return }
-        // 立即再试一次；仍失败只上报，由上层保持幕帘状态并重试。
         if blackout.refresh() { return }
+        let missing = targetDisplayIDs.subtracting(blackout.blackedDisplayIDs)
+        if missing.isEmpty {
+            // 目标屏都还在遮挡，只是某个镜像从属屏写不进去：保持幕帘。
+            if shouldReportPartialFailure() {
+                lastError = "镜像显示器无法维持输出层黑幕"
+                onUnavailable?(lastError ?? "部分显示器无法维持输出层黑幕")
+            }
+            return
+        }
+        if missing.count < targetDisplayIDs.count {
+            if shouldReportPartialFailure() {
+                lastError = "显示器 \(missing.map(String.init).joined(separator: ",")) 无法维持输出层黑幕"
+                onUnavailable?(lastError ?? "部分显示器无法维持输出层黑幕")
+            }
+            return
+        }
         failClosed("显示器无法维持输出层黑幕")
+    }
+
+    private func shouldReportPartialFailure() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastPartialFailureAt,
+           now - lastPartialFailureAt < 30 {
+            return false
+        }
+        lastPartialFailureAt = now
+        return true
     }
 
     /// 单屏角色变化时只更新 gamma 目标集合；不再纳入集合的屏幕恢复原色表。
@@ -155,8 +209,9 @@ public final class Shield {
             lower()
             return true
         }
-        guard blackout.apply(to: Array(targetDisplayIDs), color: backgroundColor),
-              blackout.blackedDisplayIDs == targetDisplayIDs else {
+        let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
+        guard blackout.apply(to: Array(expanded), color: backgroundColor),
+              blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs) else {
             blackout.restoreAll()
             failClosed("显示器角色变化后无法恢复输出层黑幕")
             return false
@@ -208,10 +263,11 @@ public final class Shield {
             }
         } else {
             let displayIDs = targetDisplayIDs.isEmpty
-                ? screens.map(\.displayID)
-                : Array(targetDisplayIDs)
-            if !blackout.apply(to: displayIDs, color: backgroundColor)
-                || blackout.blackedDisplayIDs.count != displayIDs.count {
+                ? Set(screens.map(\.displayID))
+                : targetDisplayIDs
+            let expanded = Self.expandingHardwareMirrors(of: displayIDs)
+            if !blackout.apply(to: Array(expanded), color: backgroundColor)
+                || !blackout.blackedDisplayIDs.isSuperset(of: displayIDs) {
                 blackout.restoreAll()
                 failClosed("显示器变化后无法恢复输出层黑幕")
                 return false
@@ -227,11 +283,12 @@ public final class Shield {
         backgroundColor = color
         guard isUp, !demotedForAuth else { return }
         let displayIDs = targetDisplayIDs.isEmpty
-            ? ScreenInventory.current().map(\.displayID)
-            : Array(targetDisplayIDs)
+            ? Set(ScreenInventory.current().map(\.displayID))
+            : targetDisplayIDs
+        let expanded = Self.expandingHardwareMirrors(of: displayIDs)
         guard !displayIDs.isEmpty,
-              blackout.apply(to: displayIDs, color: color),
-              blackout.blackedDisplayIDs.count == displayIDs.count else {
+              blackout.apply(to: Array(expanded), color: color),
+              blackout.blackedDisplayIDs.isSuperset(of: displayIDs) else {
             blackout.restoreAll()
             failClosed("无法应用新的幕帘背景色")
             return

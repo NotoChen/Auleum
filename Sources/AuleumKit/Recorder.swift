@@ -32,6 +32,13 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         public let lastError: String?
     }
 
+    /// 一次录制的收尾结果。帧数随 stop 一起返回，避免调用方在 stop 之后
+    /// 再读快照时读到下一段录制的计数。
+    public struct StopResult {
+        public let url: URL
+        public let frames: Int
+    }
+
     private enum State {
         case idle
         case starting
@@ -49,6 +56,7 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var input: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var firstPTS: CMTime?
+    private var lastPTS: CMTime?
     private var frameCount = 0
     private var failureCount = 0
     private var currentOutputURL: URL?
@@ -98,6 +106,12 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func start(filter: SCContentFilter, configuration: SCStreamConfiguration, to url: URL, bitrate: Int = 0) throws {
+        // 目标路径必须在进入 starting 之前检查。拒绝已存在的路径时不能走
+        // abortStart 的清理逻辑，否则会把用户原有的文件甚至目录删掉。
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            throw RecorderError.writerSetup("目标文件已存在：\(url.path)")
+        }
+
         stateLock.lock()
         guard state == .idle else {
             stateLock.unlock()
@@ -109,20 +123,21 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         failureCount = 0
         currentOutputURL = url
         lastFailure = nil
+        firstPTS = nil
+        lastPTS = nil
         stateLock.unlock()
 
         var createdWriter: AVAssetWriter?
         var createdStream: SCStream?
         var streamStarted = false
+        // 只有 startWriting 成功后才拥有输出文件；中途失败的清理只删除自己创建的文件。
+        var createdOutputFile = false
 
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            guard !FileManager.default.fileExists(atPath: url.path) else {
-                throw RecorderError.writerSetup("目标文件已存在：\(url.path)")
-            }
 
             let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
             createdWriter = writer
@@ -161,6 +176,7 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
                     "startWriting 失败：\(writer.error.map { "\($0)" } ?? "unknown")"
                 )
             }
+            createdOutputFile = true
             try? FileManager.default.setAttributes(
                 [.posixPermissions: 0o600],
                 ofItemAtPath: url.path
@@ -176,6 +192,7 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             self.input = input
             self.adaptor = adaptor
             self.firstPTS = nil
+            self.lastPTS = nil
             stateLock.unlock()
 
             let semaphore = DispatchSemaphore(value: 0)
@@ -207,13 +224,14 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
                 stream: createdStream,
                 streamStarted: streamStarted,
                 writer: createdWriter,
-                outputURL: url
+                outputURL: url,
+                removeOutputFile: createdOutputFile
             )
             throw error
         }
     }
 
-    public func stop() throws -> URL {
+    public func stop() throws -> StopResult {
         stateLock.lock()
         guard state == .recording, let writer, let input else {
             stateLock.unlock()
@@ -221,6 +239,7 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         state = .stopping
         let stream = self.stream
+        let outputURL = currentOutputURL ?? writer.outputURL
         stateLock.unlock()
 
         if let stream {
@@ -230,22 +249,53 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
 
         input.markAsFinished()
+
+        stateLock.lock()
+        let frames = frameCount
+        let failures = failureCount
+        let statusBeforeFinish = writer.status
+        let errorBeforeFinish = writer.error
+        stateLock.unlock()
+
+        // 零帧时 finishWriting 只会留下 0 字节的损坏文件；直接取消并清理。
+        guard frames > 0 else {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: outputURL)
+            stateLock.lock()
+            clearSessionLocked()
+            currentOutputURL = nil
+            lastFailure = "没有写入任何视频帧"
+            stateLock.unlock()
+            throw RecorderError.finishFailed("没有写入任何视频帧")
+        }
+
+        // 写入器已经 failed 时 finishWriting 不会成功；保留已落盘的分片，
+        // 交给上层报告失败，而不是再 cancelWriting 把这些分片删掉。
+        guard statusBeforeFinish != .failed else {
+            stateLock.lock()
+            clearSessionLocked()
+            lastFailure = "录制中途失败：\(errorBeforeFinish.map { "\($0)" } ?? "writer status 异常")"
+            stateLock.unlock()
+            throw RecorderError.finishFailed(
+                "录制中途失败：\(errorBeforeFinish.map { "\($0)" } ?? "writer status 异常")"
+            )
+        }
+
         let semaphore = DispatchSemaphore(value: 0)
         writer.finishWriting { semaphore.signal() }
         let finished = semaphore.wait(timeout: .now() + 30) == .success
 
         stateLock.lock()
-        let frames = frameCount
-        let failures = failureCount
         let status = writer.status
         let writerError = writer.error
-        clearSessionLocked()
+        var failure: String?
         if !finished {
-            lastFailure = "finishWriting 超时"
+            failure = "finishWriting 超时"
         } else if status != .completed {
-            lastFailure = "status=\(status.rawValue) frames=\(frames) failedAppends=\(failures) \(writerError.map { "\($0)" } ?? "")"
+            failure = "status=\(status.rawValue) frames=\(frames) failedAppends=\(failures) \(writerError.map { "\($0)" } ?? "")"
         }
-        let failure = lastFailure
+        lastFailure = failure
+        clearSessionLocked()
         stateLock.unlock()
 
         if !finished {
@@ -255,17 +305,44 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         guard status == .completed else {
             throw RecorderError.finishFailed(failure ?? "writer 状态异常")
         }
-        guard frames > 0 else {
-            stateLock.lock()
-            lastFailure = "没有写入任何视频帧"
-            stateLock.unlock()
-            throw RecorderError.finishFailed("没有写入任何视频帧")
-        }
         try? FileManager.default.setAttributes(
             [.posixPermissions: 0o600],
             ofItemAtPath: writer.outputURL.path
         )
-        return writer.outputURL
+        return StopResult(url: writer.outputURL, frames: frames)
+    }
+
+    /// 守护进程退出时调用：停流并异步收尾，不阻塞退出。
+    /// 2 秒分片保证已写入的内容在进程退出后仍可播放。
+    public func abandon() {
+        stateLock.lock()
+        // stop() 已经接管收尾时不要再并发 finishWriting；两处同时收尾
+        // 同一个 writer 的行为没有定义。
+        guard state == .recording || state == .starting else {
+            stateLock.unlock()
+            return
+        }
+        let stream = self.stream
+        let writer = self.writer
+        let input = self.input
+        let frames = frameCount
+        let outputURL = currentOutputURL
+        clearSessionLocked()
+        currentOutputURL = nil
+        stateLock.unlock()
+
+        if let stream {
+            stream.stopCapture { _ in }
+        }
+        input?.markAsFinished()
+        if frames > 0 {
+            writer?.finishWriting {}
+        } else {
+            writer?.cancelWriting()
+            if let outputURL {
+                try? FileManager.default.removeItem(at: outputURL)
+            }
+        }
     }
 
     public func stream(
@@ -276,31 +353,77 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         guard type == .screen, sampleBuffer.isValid else { return }
 
         stateLock.lock()
-        defer { stateLock.unlock() }
         guard state == .starting || state == .recording,
               let writer,
-              writer.status == .writing,
-              let adaptor else { return }
+              let input,
+              let adaptor else {
+            stateLock.unlock()
+            return
+        }
 
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        // writer 一旦 failed，后面所有 append 都会被静默丢弃；这里主动停流并上报，
+        // 避免界面显示"正在录制"但实际一个字节都没有写。
+        if writer.status == .failed {
+            let message = "写入器失败：\(writer.error.map { "\($0)" } ?? "unknown")"
+            lastFailure = message
+            let activeStream = self.stream
+            clearSessionLocked()
+            stateLock.unlock()
+            activeStream?.stopCapture { _ in }
+            DispatchQueue.main.async { [weak self] in
+                self?.onUnexpectedStop?(message)
+            }
+            return
+        }
+        guard writer.status == .writing else {
+            stateLock.unlock()
+            return
+        }
+
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            stateLock.unlock()
+            return
+        }
 
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
            let statusRaw = attachments.first?[.status] as? Int,
            let frameStatus = SCFrameStatus(rawValue: statusRaw),
            frameStatus != .complete {
+            stateLock.unlock()
             return
         }
 
         let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard presentationTime.isValid, presentationTime.isNumeric else {
+            failureCount += 1
+            stateLock.unlock()
+            return
+        }
+        // 时间戳倒退（刷新率切换、唤醒等）会让 AVAssetWriter 直接进入 failed。
+        if let lastPTS, presentationTime <= lastPTS {
+            failureCount += 1
+            stateLock.unlock()
+            return
+        }
+        // 编码器跟不上时主动丢帧；不检查 isReadyForMoreMediaData 会累积
+        // 无法消费的 pixel buffer，最终把 writer 拖死。
+        guard input.isReadyForMoreMediaData else {
+            failureCount += 1
+            stateLock.unlock()
+            return
+        }
+
         if firstPTS == nil {
             firstPTS = presentationTime
             writer.startSession(atSourceTime: presentationTime)
         }
         if adaptor.append(pixelBuffer, withPresentationTime: presentationTime) {
             frameCount += 1
+            lastPTS = presentationTime
         } else {
             failureCount += 1
         }
+        stateLock.unlock()
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -334,7 +457,11 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    private func abortStart(stream: SCStream?, streamStarted: Bool, writer: AVAssetWriter?, outputURL: URL) {
+    private func abortStart(stream: SCStream?,
+                            streamStarted: Bool,
+                            writer: AVAssetWriter?,
+                            outputURL: URL,
+                            removeOutputFile: Bool) {
         stateLock.lock()
         if let stream, self.stream === stream {
             self.stream = nil
@@ -344,6 +471,7 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             self.input = nil
             self.adaptor = nil
             self.firstPTS = nil
+            self.lastPTS = nil
         }
         if state == .starting {
             state = .idle
@@ -356,7 +484,10 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         if streamStarted, let stream {
             stream.stopCapture { _ in }
         }
-        try? FileManager.default.removeItem(at: outputURL)
+        // 只清理本次 start 创建的文件；用户原有路径在上面的前置检查里已经拒绝。
+        if removeOutputFile {
+            try? FileManager.default.removeItem(at: outputURL)
+        }
     }
 
     private func clearSessionLocked() {
@@ -365,6 +496,7 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         input = nil
         adaptor = nil
         firstPTS = nil
+        lastPTS = nil
         state = .idle
     }
 }

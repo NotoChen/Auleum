@@ -35,21 +35,28 @@ public final class AuditLog {
     public func write(_ event: String, _ details: [String: Any] = [:]) {
         queue.async { [url] in
             let timestamp = self.formatter.string(from: Date())
-            var payload: [String: Any] = [
-                "ts": timestamp,
-                "event": event,
-                "prev": self.lastHash,
-            ]
-            for (key, value) in details {
-                payload[key] = value
-            }
-            guard let body = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
+            // details 先写入，链字段后写入：调用方不能覆盖 ts/event/prev/hash。
+            var payload = AuditLog.sanitize(details) as? [String: Any] ?? [:]
+            payload["ts"] = timestamp
+            payload["event"] = event
+            payload["prev"] = self.lastHash
+            // JSONSerialization 对 NaN/Infinity 或非 JSON 对象会抛 ObjC 异常，
+            // `try?` 接不住（会直接 SIGABRT）；必须先用 isValidJSONObject 拦截。
+            guard JSONSerialization.isValidJSONObject(payload),
+                  let body = try? JSONSerialization.data(
+                    withJSONObject: payload,
+                    options: [.sortedKeys]
+                  ) else {
                 self.recordFailure("无法序列化审计事件 \(event)")
                 return
             }
             let hash = AuditLog.sha256(body)
             payload["hash"] = hash
-            guard var record = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else {
+            guard JSONSerialization.isValidJSONObject(payload),
+                  var record = try? JSONSerialization.data(
+                    withJSONObject: payload,
+                    options: [.sortedKeys]
+                  ) else {
                 self.recordFailure("无法序列化带 hash 的审计事件 \(event)")
                 return
             }
@@ -62,6 +69,37 @@ public final class AuditLog {
                 self.recordFailure("\(error)")
             }
         }
+    }
+
+    /// 审计值必须能稳定地写入并读回：非有限浮点数会抛异常，
+    /// -0.0 在序列化/反序列化之间可能变成 0，令哈希链在下次校验时"断裂"。
+    private static func sanitize(_ value: Any) -> Any {
+        if let dictionary = value as? [String: Any] {
+            return dictionary.mapValues(sanitize)
+        }
+        if let array = value as? [Any] {
+            return array.map(sanitize)
+        }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return number.boolValue
+            }
+            if CFNumberIsFloatType(number) {
+                let double = number.doubleValue
+                guard double.isFinite else { return String(double) }
+                if double == 0 { return 0 }
+            }
+            return number
+        }
+        if let double = value as? Double {
+            guard double.isFinite else { return String(double) }
+            return double == 0 ? 0 : double
+        }
+        if let float = value as? Float {
+            guard float.isFinite else { return String(float) }
+            return float == 0 ? 0 : Double(float)
+        }
+        return value
     }
 
     public func tail(_ count: Int) -> [String] {
@@ -122,7 +160,6 @@ public final class AuditLog {
         var count = 0
         var legacy = 0
         var hashedSeen = false
-        var legacyAfterChainStart: Int?
         for (index, line) in lines.enumerated() {
             guard !line.isEmpty else {
                 return VerifyResult(ok: false, count: count, legacy: legacy, brokenAtLine: index + 1, reason: "空行")
@@ -133,29 +170,24 @@ public final class AuditLog {
             }
             let storedHash = payload["hash"] as? String ?? ""
             if storedHash.isEmpty {
-                if hashedSeen, legacyAfterChainStart == nil {
-                    legacyAfterChainStart = index + 1
-                }
-                legacy += 1
-                previous = ""
-                continue
-            }
-            payload.removeValue(forKey: "hash")
-
-            let prev = payload["prev"] as? String ?? ""
-            if legacyAfterChainStart != nil {
-                guard prev.isEmpty else {
+                // 旧格式只允许出现在链开始之前；链中间出现无 hash 记录
+                // 意味着有人插入/删除了记录，不能当作"旧记录"放过。
+                guard !hashedSeen else {
                     return VerifyResult(
                         ok: false,
                         count: count,
                         legacy: legacy,
                         brokenAtLine: index + 1,
-                        reason: "旧格式记录之后的新链 prev 不为空"
+                        reason: "哈希链中间存在无 hash 记录"
                     )
                 }
-                legacyAfterChainStart = nil
+                legacy += 1
+                continue
             }
+            payload.removeValue(forKey: "hash")
+
             hashedSeen = true
+            let prev = payload["prev"] as? String ?? ""
             if prev != previous {
                 return VerifyResult(ok: false, count: count, legacy: legacy, brokenAtLine: index + 1, reason: "prev 与上一条 hash 不一致")
             }
@@ -168,13 +200,13 @@ public final class AuditLog {
             previous = storedHash
             count += 1
         }
-        if let legacyStart = legacyAfterChainStart {
+        if !hashedSeen {
             return VerifyResult(
-                ok: false,
-                count: count,
+                ok: true,
+                count: 0,
                 legacy: legacy,
-                brokenAtLine: legacyStart,
-                reason: "哈希链末尾存在无 hash 记录"
+                brokenAtLine: nil,
+                reason: "只有旧格式记录，不含哈希链"
             )
         }
         return VerifyResult(ok: true, count: count, legacy: legacy, brokenAtLine: nil, reason: nil)
@@ -227,36 +259,38 @@ public final class AuditLog {
             throw posixError("open")
         }
         defer { close(fd) }
+        guard flock(fd, LOCK_SH) == 0 else { throw posixError("flock") }
+        defer { _ = flock(fd, LOCK_UN) }
 
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw posixError("fstat") }
         let size = Int(info.st_size)
         let limit = max(1, maxBytes)
         let start = max(0, size - limit)
-        if start == 0 {
-            return try readText(at: url)
-        }
-        guard lseek(fd, off_t(start), SEEK_SET) >= 0 else {
-            throw posixError("lseek")
+        if start > 0 {
+            guard lseek(fd, off_t(start), SEEK_SET) >= 0 else {
+                throw posixError("lseek")
+            }
         }
 
-        var data = Data()
-        data.reserveCapacity(min(size, limit))
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let count = Darwin.read(fd, &buffer, buffer.count)
-            if count < 0 {
-                if errno == EINTR { continue }
-                throw posixError("read")
+        let data = try readAll(fd: fd)
+        if start == 0 {
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw NSError(
+                    domain: "AuleumAudit",
+                    code: Int(EILSEQ),
+                    userInfo: [NSLocalizedDescriptionKey: "审计文件不是 UTF-8"]
+                )
             }
-            if count == 0 { break }
-            data.append(contentsOf: buffer[0..<count])
+            return text
         }
         // 从文件中间开始时第一行可能不完整；同时这一步会避开 UTF-8 多字节边界。
         guard let newline = data.firstIndex(of: 0x0A) else { return nil }
         return String(data: data[data.index(after: newline)...], encoding: .utf8)
     }
 
+    /// 始终用加锁的同一个 fd 读取，避免按路径重新打开拿到被替换的文件，
+    /// 也避免调用方持有锁、实际却读的是另一份内容。
     private static func readText(at url: URL) throws -> String? {
         let fd = open(url.path, O_RDONLY)
         guard fd >= 0 else {
@@ -269,7 +303,7 @@ public final class AuditLog {
         }
         defer { _ = flock(fd, LOCK_UN) }
 
-        let data = try Data(contentsOf: url)
+        let data = try readAll(fd: fd)
         guard let text = String(data: data, encoding: .utf8) else {
             throw NSError(
                 domain: "AuleumAudit",
@@ -278,6 +312,21 @@ public final class AuditLog {
             )
         }
         return text
+    }
+
+    private static func readAll(fd: Int32) throws -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw posixError("read")
+            }
+            if count == 0 { break }
+            data.append(contentsOf: buffer[0..<count])
+        }
+        return data
     }
 
     private static func tailHash(of url: URL) -> String {

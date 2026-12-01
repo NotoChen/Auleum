@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// 固定路径：全部落在 ~/Library/Application Support/Auleum 下。
@@ -13,7 +14,13 @@ public enum Paths {
            override.hasPrefix("/") {
             return URL(fileURLWithPath: override)
         }
-        return supportDir.appendingPathComponent("control.sock")
+        let preferred = supportDir.appendingPathComponent("control.sock")
+        // AF_UNIX 的 sun_path 只有 104 字节；用户名很长或主目录在外置卷时，
+        // 默认路径会超长导致守护进程根本无法启动。此时回落到 /tmp 的短路径。
+        if preferred.path.utf8.count < 100 {
+            return preferred
+        }
+        return URL(fileURLWithPath: "/tmp/auleum-\(getuid()).sock")
     }
     public static var configURL: URL { supportDir.appendingPathComponent("config.json") }
     public static var auditURL: URL { supportDir.appendingPathComponent("audit.log") }

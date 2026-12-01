@@ -154,7 +154,7 @@ public enum ProcessPeerResolver {
                 0
             )
         }
-        guard result == 0 else { return nil }
+        guard result == 0, size >= MemoryLayout<kinfo_proc>.size else { return nil }
         return info.kp_eproc.e_ppid
     }
 }
@@ -201,13 +201,16 @@ enum ProcessEnvironment {
         while offset < buffer.count {
             let start = offset
             skipString(in: buffer, offset: &offset)
-            guard offset > start,
+            guard offset > start else { break }
+            // skipString 已经越过终止 NUL；这里把 NUL 从字符串范围里去掉。
+            // 之前的实现又多加了一次 offset，导致每条环境变量的首字母被吃掉。
+            let end = buffer[offset - 1] == 0 ? offset - 1 : offset
+            guard end > start,
                   let entry = String(
-                    bytes: buffer[start..<offset],
+                    bytes: buffer[start..<end],
                     encoding: .utf8
                   ),
                   let separator = entry.firstIndex(of: "=") else {
-                offset += 1
                 continue
             }
             let key = String(entry[..<separator])
@@ -215,13 +218,18 @@ enum ProcessEnvironment {
             if !key.isEmpty {
                 environment[key] = value
             }
-            offset += 1
         }
         return environment
     }
 
+    /// 跳过一个 NUL 结尾的 C 字符串，并把 offset 移到 NUL 之后。
+    /// 少这步会让 `0..<argc` 只跳掉 argv[0]，其余命令行参数被当成环境变量
+    /// 解析（例如参数里恰好有 `CODEX_THREAD_ID=1` 时误判调用方）。
     private static func skipString(in buffer: [UInt8], offset: inout Int) {
         while offset < buffer.count, buffer[offset] != 0 {
+            offset += 1
+        }
+        if offset < buffer.count {
             offset += 1
         }
     }

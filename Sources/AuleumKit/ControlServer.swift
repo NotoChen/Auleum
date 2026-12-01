@@ -57,10 +57,15 @@ private func configureSocket(_ fd: Int32, receiveSeconds: Int, sendSeconds: Int)
     )
 }
 
-private func readControlLine(fd: Int32, maxBytes: Int) -> Data? {
+private func readControlLine(fd: Int32,
+                             maxBytes: Int,
+                             deadline: Date? = nil) -> Data? {
     var result = Data()
     var chunk = [UInt8](repeating: 0, count: 4096)
     while result.count < maxBytes {
+        // SO_RCVTIMEO 只约束单次 read；没有总超时的话，慢速发包的连接
+        // 可以无限占住客户端槽位，把应急的 panic 挡在 accept 之外。
+        if let deadline, Date() > deadline { return nil }
         let count = read(fd, &chunk, chunk.count)
         if count < 0 {
             if errno == EINTR { continue }
@@ -110,7 +115,7 @@ public final class ControlServer {
         qos: .userInitiated,
         attributes: .concurrent
     )
-    private let clientSlots = DispatchSemaphore(value: 8)
+    private let clientSlots = DispatchSemaphore(value: 16)
     private var handler: Handler?
 
     public init(path: String = Paths.socketURL.path) {
@@ -178,10 +183,11 @@ public final class ControlServer {
         listenFD = -1
         stateLock.unlock()
 
-        if fd >= 0 {
-            _ = shutdown(fd, SHUT_RDWR)
-            close(fd)
-        }
+        guard fd >= 0 else { return }
+        // shutdown 先唤醒阻塞在 accept 上的队列，再 close。直接 close 既不能
+        // 可靠唤醒 accept，又可能让刚被关闭的 fd 号被复用后误用。
+        _ = shutdown(fd, SHUT_RD)
+        close(fd)
         unlink(path)
     }
 
@@ -226,7 +232,11 @@ public final class ControlServer {
         }
         configureSocket(client, receiveSeconds: 5, sendSeconds: 30)
 
-        guard let line = readControlLine(fd: client, maxBytes: controlMaxRequestBytes),
+        guard let line = readControlLine(
+            fd: client,
+            maxBytes: controlMaxRequestBytes,
+            deadline: Date().addingTimeInterval(10)
+        ),
               let handler else { return }
         let request = (try? JSONDecoder().decode(ControlRequest.self, from: line))
             ?? ControlRequest(cmd: "invalid")

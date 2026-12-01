@@ -19,18 +19,27 @@ public final class HealthWatchdog {
     private let lock = NSLock()
     private var source: DispatchSourceTimer?
     private var mainTimer: Timer?
-    private var lastHeartbeat = Date()
-    private var lastTickAt = Date()
-    private var lastFailureReportedAt: Date?
+    private var lastHeartbeat: TimeInterval = 0
+    private var lastTickAt: TimeInterval = 0
+    private var lastFailureReportedAt: TimeInterval?
     private var stallReported = false
     private var running = false
+    private var generation: UInt64 = 0
 
     public init() {}
 
+    /// 单调时钟：NTP 校时或用户改系统时间不会让看门狗误判卡死。
+    /// `systemUptime` 在睡眠期间不前进，也顺带避免把睡眠当成主线程停摆。
+    private static func now() -> TimeInterval {
+        ProcessInfo.processInfo.systemUptime
+    }
+
     public func start() {
         stop()
-        let now = Date()
+        let now = Self.now()
         lock.lock()
+        generation &+= 1
+        let startedGeneration = generation
         running = true
         lastHeartbeat = now
         lastTickAt = now
@@ -39,11 +48,14 @@ public final class HealthWatchdog {
         lock.unlock()
 
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isRunning else { return }
+            guard let self, self.isRunning(generation: startedGeneration) else { return }
+            // stop() 后立刻 start() 时，上一轮排队的 async 可能后到；
+            // generation 不匹配就直接丢弃，避免留下两个心跳 Timer。
+            self.mainTimer?.invalidate()
             let timer = Timer(timeInterval: self.interval, repeats: true) { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()
-                self.lastHeartbeat = Date()
+                self.lastHeartbeat = Self.now()
                 self.lock.unlock()
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -60,6 +72,7 @@ public final class HealthWatchdog {
     public func stop() {
         lock.lock()
         running = false
+        generation &+= 1
         lock.unlock()
 
         source?.setEventHandler {}
@@ -77,14 +90,14 @@ public final class HealthWatchdog {
         }
     }
 
-    private var isRunning: Bool {
+    private func isRunning(generation: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return running
+        return running && self.generation == generation
     }
 
     private func tick() {
-        let now = Date()
+        let now = Self.now()
         lock.lock()
         guard running else {
             lock.unlock()
@@ -92,7 +105,7 @@ public final class HealthWatchdog {
         }
         // 后台队列自己都停摆超过主线程阈值，说明整机睡过一觉；
         // 重置心跳，不要把睡眠误判成主线程卡死。主线程卡死时后台队列仍会按时 tick。
-        let suspended = now.timeIntervalSince(lastTickAt) > mainThreadTimeout
+        let suspended = now - lastTickAt > mainThreadTimeout
         lastTickAt = now
         if suspended {
             lastHeartbeat = now
@@ -103,7 +116,7 @@ public final class HealthWatchdog {
         let heartbeat = lastHeartbeat
         lock.unlock()
 
-        if now.timeIntervalSince(heartbeat) > mainThreadTimeout {
+        if now - heartbeat > mainThreadTimeout {
             lock.lock()
             let shouldReport = !stallReported
             stallReported = true
@@ -130,7 +143,7 @@ public final class HealthWatchdog {
 
         lock.lock()
         let shouldReport = lastFailureReportedAt.map {
-            now.timeIntervalSince($0) >= repeatInterval
+            now - $0 >= repeatInterval
         } ?? true
         if shouldReport {
             lastFailureReportedAt = now
