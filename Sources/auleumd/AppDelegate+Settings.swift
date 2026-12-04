@@ -208,7 +208,7 @@ extension AppDelegate {
         audit.write("launch_agent_disabled", [
             "action": "terminate_when_idle",
             "veil": veilOn,
-            "recording": recorder.isBusy,
+            "recording": captureService.isRecordingBusy,
         ])
         terminateForManagedAgentIfIdle()
     }
@@ -217,7 +217,7 @@ extension AppDelegate {
         guard pendingManagedAgentTermination,
               !didTeardown,
               state == .idle,
-              !recorder.isBusy,
+              !captureService.isRecordingBusy,
               NSApp.modalWindow == nil else { return }
         pendingManagedAgentTermination = false
         audit.write("launch_agent_unloading", [:])

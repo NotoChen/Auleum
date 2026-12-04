@@ -9,8 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var inputGuard: InputGuard!
     var auth: AuthGate!
     var authCard: AuthCard?
-    var broker: CaptureBroker!
-    var recorder: Recorder!
+    var captureService: CaptureHelperClient!
     var sentinel: Sentinel!
     var audit: AuditLog!
     var server: ControlServer!
@@ -129,9 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         inputGuard.deviceInspector = HIDDeviceInspector()
         auth = AuthGate()
-        broker = CaptureBroker()
-        recorder = Recorder()
-        recorder.onUnexpectedStop = { [weak self] message in
+        captureService = CaptureHelperClient.shared
+        captureService.onUnexpectedRecordingStop = { [weak self] message in
             guard let self else { return }
             self.audit.write("record_stream_stopped", ["error": message])
             self.activeRecordingClient = nil
@@ -158,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return true }
             return self.state.isOn
                 || self.state.isAuthenticating
-                || self.recorder.isBusy
+                || self.captureService.isRecordingBusy
         }
         updates.isAutoCheckEnabled = { [weak self] in
             self?.config.automaticUpdateChecksEnabled ?? true
@@ -213,19 +211,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startAutomationScheduler()
         updates.start()
 
-        audit.write("daemon_start", ["displays": NSScreen.screens.count])
-        preflightAccessibility()
-
-        // 缺权限就直接把引导面板摆出来，而不是等用户点「开启幕帘」才发现。
-        if !Permissions.hasAccessibility() || !Permissions.hasScreenRecording() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                self?.showPermissionGuide()
-            }
-        } else if !config.hasShownOnboarding {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                self?.showOnboarding()
-            }
-        }
+        audit.write("daemon_start", [
+            "displays": NSScreen.screens.count,
+            "capture_helper": Permissions.usesCaptureHelper,
+        ])
+        preflightPermissionsAndPrompt()
     }
 
     /// 权限入口只打开系统设置和拖拽浮窗，不再叠一个重复的大授权窗口。
@@ -248,17 +238,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         permissionGuide?.present(openSettings: openSettings)
     }
 
-    /// 启动时只做状态检查，不弹系统框：真正申请放到用户点「打开设置」时，
-    /// 那时系统会把 Auleum.app 加进对应列表，少一次莫名其妙的弹窗。
-    private func preflightAccessibility() {
+    /// 启动时异步探测权限状态（不阻塞主线程，也不弹出系统授权框）。
+    private func preflightPermissionsAndPrompt() {
         let trusted = Permissions.hasAccessibility()
-        let screen = Permissions.hasScreenRecording()
-        audit.write("accessibility_check", ["trusted": trusted, "screen": screen])
         if !trusted {
             NSLog("Auleum: 设备控制和数据访问 未授权")
         }
-        if !screen {
-            NSLog("Auleum: 录屏与系统录音 未授权")
+        Permissions.refreshScreenRecordingAsync(force: true) { [weak self] screen in
+            guard let self else { return }
+            self.audit.write("accessibility_check", [
+                "trusted": trusted,
+                "screen": screen,
+                "capture_helper": Permissions.usesCaptureHelper,
+            ])
+            if !screen {
+                NSLog("Auleum: 录屏与系统录音 未授权")
+            }
+            self.updateStatusItem()
+            // 缺任一权限都弹出轻量引导浮窗；主防窥功能在辅助功能到位后即可直接使用。
+            if !trusted || !screen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.showPermissionGuide()
+                }
+            } else if !self.config.hasShownOnboarding {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    self?.showOnboarding()
+                }
+            }
         }
     }
 
@@ -311,8 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         authCard?.close()
         authCard = nil
         permissionGuide?.stop()
-        // 进程退出前把录制收尾成可播放的分片，避免留下无主的 writer 和损坏文件。
-        recorder?.abandon()
+        // 进程退出前通知录屏助手收尾并断开，避免留下无主录制会话或损坏文件。
+        captureService?.abandonRecording()
         if state.isOn {
             turnOff(reason: "daemon_exit")
         }

@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "auleumd", targets: ["auleumd"]),
         .executable(name: "auleumctl", targets: ["auleumctl"]),
+        .executable(name: "auleum-capture", targets: ["auleum-capture"]),
         .library(name: "AuleumKit", targets: ["AuleumKit"]),
     ],
     targets: [
@@ -18,6 +19,7 @@ let package = Package(
         ),
         .executableTarget(name: "auleumd", dependencies: ["AuleumKit"]),
         .executableTarget(name: "auleumctl", dependencies: ["AuleumKit"]),
+        .executableTarget(name: "auleum-capture", dependencies: ["AuleumKit"]),
         .testTarget(name: "AuleumKitTests", dependencies: ["AuleumKit"]),
     ],
     swiftLanguageVersions: [.v5]

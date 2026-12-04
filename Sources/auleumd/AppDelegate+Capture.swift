@@ -15,7 +15,7 @@ private enum CaptureOptionError: Error, CustomStringConvertible {
 extension AppDelegate {
     func listWindows(peer: ProcessPeer?) -> ControlResponse {
         do {
-            let windows = try broker.listWindows()
+            let windows = try captureService.listWindows()
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let json = (try? encoder.encode(windows)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
@@ -38,7 +38,7 @@ extension AppDelegate {
             let options = try captureOptions(request)
             if let windowID = request.windowID {
                 let out = request.out ?? defaultOutputURL(extension: "png").path
-                let result = try broker.screenshotWindow(
+                let result = try captureService.screenshotWindow(
                     to: URL(fileURLWithPath: out),
                     windowID: windowID,
                     options: options
@@ -63,7 +63,7 @@ extension AppDelegate {
             }
             if let appQuery = request.app {
                 let out = request.out ?? defaultOutputURL(extension: "png").path
-                let result = try broker.screenshotApp(
+                let result = try captureService.screenshotApp(
                     to: URL(fileURLWithPath: out),
                     query: appQuery,
                     options: options
@@ -91,7 +91,7 @@ extension AppDelegate {
                 let dir = request.out.map { URL(fileURLWithPath: $0).deletingLastPathComponent() } ?? fallback
                 let base = request.out.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
                     ?? "shot-\(Int(Date().timeIntervalSince1970))"
-                let results = try broker.screenshotAllDisplays(to: dir, baseName: base, options: options)
+                let results = try captureService.screenshotAllDisplays(to: dir, baseName: base, options: options)
                 audit.write("capture_all", [
                     "count": results.count,
                     "dir": dir.path,
@@ -108,13 +108,13 @@ extension AppDelegate {
             let out = request.out ?? defaultOutputURL(extension: "png").path
             let result: CaptureResult
             if let displayID = request.displayID {
-                result = try broker.screenshot(
+                result = try captureService.screenshot(
                     to: URL(fileURLWithPath: out),
                     displayID: displayID,
                     options: options
                 )
             } else {
-                result = try broker.screenshot(
+                result = try captureService.screenshot(
                     to: URL(fileURLWithPath: out),
                     displayIndex: request.display ?? 0,
                     options: options
@@ -144,7 +144,7 @@ extension AppDelegate {
     }
 
     func recordStart(_ request: ControlRequest, peer: ProcessPeer?) -> ControlResponse {
-        guard !recorder.isRecording else { return .failure("已经在录制") }
+        guard !captureService.isRecording else { return .failure("已经在录制") }
         let out = request.out ?? defaultOutputURL(extension: "mp4").path
         let veilState = veilStateString()
         let caller = requestCaller(request, peer: peer)
@@ -152,32 +152,28 @@ extension AppDelegate {
             let options = try captureOptions(request)
             var targetLabel = "display"
             if let windowID = request.windowID {
-                try broker.startRecordingWindow(
-                    recorder,
+                try captureService.startRecordingWindow(
                     to: URL(fileURLWithPath: out),
                     windowID: windowID,
                     options: options
                 )
                 targetLabel = "window:\(windowID)"
             } else if let appQuery = request.app {
-                try broker.startRecordingApp(
-                    recorder,
+                try captureService.startRecordingApp(
                     to: URL(fileURLWithPath: out),
                     query: appQuery,
                     options: options
                 )
                 targetLabel = "app:\(appQuery)"
             } else if let displayID = request.displayID {
-                try broker.startRecording(
-                    recorder,
+                try captureService.startRecording(
                     to: URL(fileURLWithPath: out),
                     displayID: displayID,
                     options: options
                 )
                 targetLabel = "display:\(displayID)"
             } else {
-                try broker.startRecording(
-                    recorder,
+                try captureService.startRecording(
                     to: URL(fileURLWithPath: out),
                     displayIndex: request.display ?? 0,
                     options: options
@@ -214,7 +210,7 @@ extension AppDelegate {
 
     func recordStop() -> ControlResponse {
         do {
-            let result = try recorder.stop()
+            let result = try captureService.stopRecording()
             // 收尾可能耗时数十秒；状态、审计和自动更新检查都回到主线程，
             // 帧数随 stop 返回，不会和下一段录制的计数混淆。
             return onMain {

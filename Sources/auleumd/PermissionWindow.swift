@@ -25,12 +25,24 @@ final class PermissionStatusModel {
     func refresh() {
         let accessibility = Permissions.hasAccessibility()
         let screenRecording = Permissions.hasScreenRecording()
-        guard accessibility != hasAccessibility || screenRecording != hasScreenRecording else {
-            return
+        if accessibility != hasAccessibility || screenRecording != hasScreenRecording {
+            hasAccessibility = accessibility
+            hasScreenRecording = screenRecording
+            onChange?()
         }
-        hasAccessibility = accessibility
-        hasScreenRecording = screenRecording
-        onChange?()
+        if Permissions.usesCaptureHelper {
+            Permissions.refreshScreenRecordingAsync(force: true) { [weak self] freshScreen in
+                guard let self else { return }
+                let freshAccessibility = Permissions.hasAccessibility()
+                guard freshAccessibility != self.hasAccessibility
+                    || freshScreen != self.hasScreenRecording else {
+                    return
+                }
+                self.hasAccessibility = freshAccessibility
+                self.hasScreenRecording = freshScreen
+                self.onChange?()
+            }
+        }
     }
 }
 
@@ -92,6 +104,8 @@ final class PermissionGuideController {
         case .accessibility:
             Permissions.openAccessibilitySettings()
         case .screenRecording:
+            // 不调用 CGRequestScreenCaptureAccess()，避免额外弹出系统的「想要录制此电脑的屏幕和音频」框；
+            // 直接打开系统设置，由独立按需助手在授权后新起进程读取最新 TCC 状态。
             Permissions.openScreenRecordingSettings()
         }
         showCompanion()
@@ -100,7 +114,8 @@ final class PermissionGuideController {
 
     private func startPolling() {
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: 0.7, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = Permissions.usesCaptureHelper ? 1.5 : 0.7
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.refresh()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -271,14 +286,24 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
         successView.isHidden = !model.allGranted
         actionButton.isHidden = model.allGranted
         if model.allGranted {
+            dragView.setTargetURL(Self.appURL)
             instructionLabel.stringValue = "授权完成"
             instructionLabel.textColor = AuleumTheme.success
+            noteLabel.stringValue = "权限已就绪，无需重启\(AuleumBrand.displayName)。"
         } else if !model.hasAccessibility {
+            dragView.setTargetURL(Self.appURL)
             instructionLabel.stringValue = "拖进「设备控制和数据访问」"
             instructionLabel.textColor = AuleumTheme.ink
+            noteLabel.stringValue = "授权「\(AuleumBrand.displayName)」后即刻生效，无需重启；黑幕防窥可直接启用。"
             actionButton.setTitle("打开辅助功能设置")
         } else {
+            dragView.setTargetURL(Permissions.screenRecordingTargetURL)
             instructionLabel.stringValue = "再拖进「录屏与系统录音」"
+            if Permissions.usesCaptureHelper {
+                noteLabel.stringValue = "拖入「\(AuleumBrand.displayName)」并打开开关即可生效，无需重启。"
+            } else {
+                noteLabel.stringValue = "用于内置截图与录屏功能。"
+            }
             instructionLabel.textColor = AuleumTheme.ink
             actionButton.setTitle("打开录屏设置")
         }
@@ -654,20 +679,15 @@ private final class DashedBorderView: NSView {
 }
 
 private final class AppBundleDragView: NSView, NSDraggingSource {
-    private let appURL: URL
-    private let appIcon: NSImage
+    private var appURL: URL
+    private var appIcon: NSImage
     private let iconView = NSImageView()
     private var mouseDownEvent: NSEvent?
     private var dragging = false
 
     init(appURL: URL) {
         self.appURL = appURL
-        let iconURL = appURL
-            .appendingPathComponent("Contents")
-            .appendingPathComponent("Resources")
-            .appendingPathComponent("AppIcon.icns")
-        self.appIcon = AuleumAppIcon.image(at: iconURL, pointSize: 92)
-            ?? NSWorkspace.shared.icon(forFile: appURL.path)
+        self.appIcon = Self.loadIcon(for: appURL)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.shadowColor = NSColor.black.cgColor
@@ -685,6 +705,22 @@ private final class AppBundleDragView: NSView, NSDraggingSource {
             iconView.topAnchor.constraint(equalTo: topAnchor, constant: 5),
             iconView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
         ])
+    }
+
+    func setTargetURL(_ url: URL) {
+        guard url != appURL else { return }
+        appURL = url
+        appIcon = Self.loadIcon(for: url)
+        iconView.image = appIcon
+    }
+
+    private static func loadIcon(for appURL: URL) -> NSImage {
+        let iconURL = appURL
+            .appendingPathComponent("Contents")
+            .appendingPathComponent("Resources")
+            .appendingPathComponent("AppIcon.icns")
+        return AuleumAppIcon.image(at: iconURL, pointSize: 92)
+            ?? NSWorkspace.shared.icon(forFile: appURL.path)
     }
 
     @available(*, unavailable)

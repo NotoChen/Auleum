@@ -86,10 +86,12 @@ extension AppDelegate {
                 return ControlResponse(ok: true, message: "已强制撤幕（panic）")
             }
         case "status":
+            let screenGranted = Permissions.hasScreenRecordingLive()
             return onMain {
                 self.status(
                     caller: self.requestCaller(request, peer: peer),
-                    peer: peer
+                    peer: peer,
+                    screenRecordingGranted: screenGranted
                 )
             }
         case "doctor":
@@ -114,8 +116,12 @@ extension AppDelegate {
         }
     }
 
-    func status(caller: String? = nil, peer: ProcessPeer? = nil) -> ControlResponse {
-        let recording = recorder.snapshot()
+    func status(
+        caller: String? = nil,
+        peer: ProcessPeer? = nil,
+        screenRecordingGranted: Bool? = nil
+    ) -> ControlResponse {
+        let recording = captureService.recordingSnapshot()
         let inputStats = inputGuard.counters()
         let screens = ScreenInventory.current()
         let coveredIDs = screens.filter {
@@ -155,7 +161,8 @@ extension AppDelegate {
             "scene_hotkeys": sceneHotkeyText,
             "scene_hotkeys_active": "\(sceneHotkeyActiveCount)/\(expectedSceneCount)",
             "accessibility": Permissions.hasAccessibility() ? "granted" : "missing",
-            "screen_recording": Permissions.hasScreenRecording() ? "granted" : "missing",
+            "screen_recording": (screenRecordingGranted ?? Permissions.hasScreenRecording()) ? "granted" : "missing",
+            "capture_helper": Permissions.usesCaptureHelper ? "helper" : "in-process",
             "input_gestures": veilOn
                 ? (inputGuard.gesturesProtected ? "protected" : "unavailable")
                 : "idle",

@@ -86,7 +86,7 @@ extension AppDelegate {
                 }
             } else if self.veilOn {
                 tooltip = "\(brand)：已开启"
-            } else if self.recorder.isRecording {
+            } else if self.captureService.isRecording {
                 tooltip = "\(brand)：正在录制"
             } else {
                 tooltip = "\(brand)：待命"
@@ -124,6 +124,11 @@ extension AppDelegate {
     @objc func statusItemClicked() {
         guard let button = statusItem?.button else { return }
         statusPopover?.toggle(relativeTo: button)
+        if Permissions.usesCaptureHelper {
+            Permissions.refreshScreenRecordingAsync(force: false) { [weak self] _ in
+                self?.updateStatusItem()
+            }
+        }
     }
 
     func toggleFromDashboard() {
@@ -207,7 +212,7 @@ extension AppDelegate {
 
     func dashboardSnapshot() -> DashboardSnapshot {
         let elapsed = sessionStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-        let recording = recorder.snapshot().isRecording
+        let recording = captureService.recordingSnapshot().isRecording
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         return DashboardSnapshot(
             veilState: state,
@@ -274,8 +279,8 @@ extension AppDelegate {
             scene: scene
         )
         if !response.ok {
-            if !Permissions.hasAccessibility() || !Permissions.hasScreenRecording() {
-                // 缺权限：直接摆引导面板，并进入下一个待授权面板。
+            if !Permissions.hasAccessibility() {
+                // 缺辅助功能权限：直接摆引导面板并进入辅助功能设置。
                 showPermissionGuide(openSettings: true)
             } else {
                 presentError(response.message)
@@ -285,7 +290,7 @@ extension AppDelegate {
 
     @objc func menuStopRecording() {
         let brand = AuleumBrand.displayName
-        guard recorder.isRecording else {
+        guard captureService.isRecording else {
             presentError("当前没有在录制", title: brand)
             return
         }

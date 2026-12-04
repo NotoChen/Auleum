@@ -13,8 +13,11 @@ extension SettingsWindowController {
             size: 12.5,
             weight: .semibold
         )
+        let actionDetailText = Permissions.usesCaptureHelper
+            ? "打开后把「\(AuleumBrand.displayName)」拖入列表并开启开关，两项权限均无需重启。"
+            : "打开后把\(AuleumBrand.displayName)拖入列表。重装后如存在旧项，先移除再拖入当前版本。"
         let actionDetail = AuleumTheme.label(
-            "打开后把\(AuleumBrand.displayName)拖入列表。重装后如存在旧项，先移除再拖入当前版本。",
+            actionDetailText,
             size: 10.5,
             color: AuleumTheme.secondaryInk
         )
@@ -110,8 +113,23 @@ extension SettingsWindowController {
     }
 
     func refreshPermissions() {
-        hasAccessibility = Permissions.hasAccessibility()
-        hasScreenRecording = Permissions.hasScreenRecording()
+        applyPermissionStatus(
+            accessibility: Permissions.hasAccessibility(),
+            screenRecording: Permissions.hasScreenRecording()
+        )
+        if Permissions.usesCaptureHelper {
+            Permissions.refreshScreenRecordingAsync(force: true) { [weak self] screen in
+                self?.applyPermissionStatus(
+                    accessibility: Permissions.hasAccessibility(),
+                    screenRecording: screen
+                )
+            }
+        }
+    }
+
+    private func applyPermissionStatus(accessibility: Bool, screenRecording: Bool) {
+        hasAccessibility = accessibility
+        hasScreenRecording = screenRecording
         accessibilityRow.setGranted(hasAccessibility)
         screenRecordingRow.setGranted(hasScreenRecording)
         let ready = hasAccessibility && hasScreenRecording
@@ -132,7 +150,8 @@ extension SettingsWindowController {
 
     func startPermissionPolling() {
         guard permissionTimer == nil else { return }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = Permissions.usesCaptureHelper ? 1.8 : 1.0
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.refreshPermissions()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -156,6 +175,7 @@ extension SettingsWindowController {
         let lines = [
             "accessibility: \(Permissions.hasAccessibility() ? "granted" : "missing")",
             "screen_recording: \(Permissions.hasScreenRecording() ? "granted" : "missing")",
+            "capture_helper: \(Permissions.usesCaptureHelper ? "helper" : "in-process")",
             "displays: \(NSScreen.screens.count)",
             "hold_to_auth: \(holdField.value)",
             "double_escape: \(doubleField.value)",

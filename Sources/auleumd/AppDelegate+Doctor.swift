@@ -19,7 +19,7 @@ extension AppDelegate {
             (
                 self.veilOn,
                 self.shield.isUp,
-                self.recorder.snapshot().isRecording,
+                self.captureService.recordingSnapshot().isRecording,
                 NSScreen.screens.count,
                 self.controlServerReady,
                 self.veilDegraded,
@@ -44,13 +44,13 @@ extension AppDelegate {
         let config = settings.config
         var lines: [String] = []
         let ax = Permissions.hasAccessibility()
-        let screen = Permissions.hasScreenRecording()
+        let screen = Permissions.hasScreenRecordingLive()
         lines.append("权限 设备控制和数据访问：\(ax ? "已授权" : "缺失")")
         lines.append("权限 录屏与系统录音：\(screen ? "已授权" : "缺失")")
 
         let displayCount = mainState.displays
         if screen {
-            let sckCount = broker.displayCount()
+            let sckCount = captureService.displayCount() ?? 0
             lines.append("显示器：\(displayCount) 块（SCK 可见 \(sckCount) 块）")
         } else {
             lines.append("显示器：\(displayCount) 块（录屏未授权，跳过 SCK 探测）")

@@ -160,9 +160,6 @@ extension AppDelegate {
             if !Permissions.hasAccessibility() {
                 return "「设备控制和数据访问」权限已撤销"
             }
-            if !Permissions.hasScreenRecording() {
-                return "「录屏与系统录音」权限已撤销"
-            }
             if !self.inputGuard.healthCheck() {
                 return "输入拦截 tap 已失效且无法恢复"
             }
@@ -229,7 +226,7 @@ extension AppDelegate {
     @discardableResult
     func recoverInputGuard() -> Bool {
         guard !systemAsleep, !sessionInactive else { return false }
-        guard Permissions.hasAccessibility(), Permissions.hasScreenRecording() else {
+        guard Permissions.hasAccessibility() else {
             return false
         }
         guard inputGuard.start() else { return false }
@@ -271,7 +268,6 @@ extension AppDelegate {
     func refreshVeilHealth() {
         guard state.isOn, !systemAsleep, !sessionInactive else { return }
         let permissionsOK = Permissions.hasAccessibility()
-            && Permissions.hasScreenRecording()
         let inputOK = inputGuard.isEnabled && inputGuard.healthCheck()
         if permissionsOK && inputOK && currentCoverComplete() {
             clearVeilDegraded()

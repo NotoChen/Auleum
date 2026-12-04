@@ -73,8 +73,8 @@ extension AppDelegate {
         guard controlServerReady else {
             return .failure("本地控制面不可用，无法安全开启幕帘")
         }
-        guard Permissions.hasAccessibility(), Permissions.hasScreenRecording() else {
-            return .failure("缺少系统权限，幕帘未开启。请先授权设备控制和数据访问、录屏与系统录音。")
+        guard Permissions.hasAccessibility() else {
+            return .failure("缺少「设备控制和数据访问」权限，幕帘未开启。请先在辅助功能中授权 \(AuleumBrand.displayName)（无需重启）。")
         }
         let screens = ScreenInventory.current()
         guard !screens.isEmpty else {
