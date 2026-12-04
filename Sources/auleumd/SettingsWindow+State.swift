@@ -12,6 +12,9 @@ extension SettingsWindowController {
             ? .on
             : .off
         remoteAutoSwitch.state = config.remoteAutoDetectEnabled ? .on : .off
+        remoteActivateOnInputOnlySwitch.state = config.remoteActivateOnInputOnly ? .on : .off
+        excludedDisplayUUIDs = Set(config.excludedDisplayUUIDs)
+        rebuildDisplaySwitches()
         updateRemoteControls()
         launchAtLoginInitial = LaunchAgent.isInstalled
         launchAtLoginSwitch.state = launchAtLoginInitial ? .on : .off
@@ -42,30 +45,69 @@ extension SettingsWindowController {
             modifiers: CGEventFlags(rawValue: config.hotkeyModifiers)
         )
         diagnosticsHotkeyValue.stringValue = hotkeyDisplay
+        diagnosticsDisplaysValue.stringValue = "\(NSScreen.screens.count) 块"
         diagnosticsModeValue.stringValue = "输出层 gamma"
         diagnosticsRemoteValue.stringValue = config.remoteCompatibilityEnabled
-            ? (config.remoteAutoDetectEnabled ? "自动识别" : "手动")
+            ? (config.remoteAutoDetectEnabled
+                ? (config.remoteActivateOnInputOnly ? "按远控输入激活" : "自动识别")
+                : "手动")
             : "关闭"
         updateAutomationControls()
         updateDirtyState()
     }
 
-    func startDirtyTracking() {
-        guard dirtyTimer == nil else {
-            updateDirtyState()
-            return
+    func refreshDisplays() {
+        diagnosticsDisplaysValue.stringValue = "\(NSScreen.screens.count) 块"
+        rebuildDisplaySwitches()
+    }
+
+    func rebuildDisplaySwitches() {
+        for view in displaysStack.arrangedSubviews {
+            displaysStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
         }
-        let timer = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in
-            self?.updateDirtyState()
+        displaySwitches.removeAll()
+        let screens = ScreenInventory.current()
+        for (index, screen) in screens.enumerated() {
+            let toggle = NSSwitch()
+            toggle.controlSize = .small
+            toggle.translatesAutoresizingMaskIntoConstraints = false
+            let included = screen.uuid.isEmpty || !excludedDisplayUUIDs.contains(screen.uuid)
+            toggle.state = included ? .on : .off
+            toggle.isEnabled = !screen.uuid.isEmpty
+            toggle.target = self
+            toggle.action = #selector(displaySelectionChanged)
+            let name = screen.localizedName.isEmpty
+                ? "显示器 \(index + 1)"
+                : screen.localizedName
+            let mainTag = screen.isMain ? "（主屏）" : ""
+            let detail = "ID \(screen.displayID) · \(Int(screen.frame.width))×\(Int(screen.frame.height))\(mainTag)"
+            let row = AuleumSettingRow(
+                title: name,
+                detail: detail,
+                control: toggle
+            )
+            displaysStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: displaysStack.widthAnchor).isActive = true
+            if !screen.uuid.isEmpty {
+                displaySwitches.append((uuid: screen.uuid, toggle: toggle))
+            }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        dirtyTimer = timer
+    }
+
+    @objc func displaySelectionChanged() {
+        for item in displaySwitches {
+            if item.toggle.state == .on {
+                excludedDisplayUUIDs.remove(item.uuid)
+            } else {
+                excludedDisplayUUIDs.insert(item.uuid)
+            }
+        }
         updateDirtyState()
     }
 
-    func stopDirtyTracking() {
-        dirtyTimer?.invalidate()
-        dirtyTimer = nil
+    @objc func controlDidChange() {
+        updateDirtyState()
     }
 
     func updateDirtyState() {
@@ -97,6 +139,9 @@ extension SettingsWindowController {
         let enabled = remoteCompatibilitySwitch.state == .on
         remoteAutoSwitch.isEnabled = enabled
         remoteAutoSwitch.alphaValue = enabled ? 1 : 0.45
+        let inputOnlyEnabled = enabled && remoteAutoSwitch.state == .on
+        remoteActivateOnInputOnlySwitch.isEnabled = inputOnlyEnabled
+        remoteActivateOnInputOnlySwitch.alphaValue = inputOnlyEnabled ? 1 : 0.45
     }
 
     func startKeyboardMonitor() {
@@ -166,6 +211,9 @@ extension SettingsWindowController {
         updated.remoteCompatibilityEnabled =
             remoteCompatibilitySwitch.state == .on
         updated.remoteAutoDetectEnabled = remoteAutoSwitch.state == .on
+        updated.remoteActivateOnInputOnly =
+            remoteActivateOnInputOnlySwitch.state == .on
+        updated.excludedDisplayUUIDs = excludedDisplayUUIDs.sorted()
         updated.clamshellModeEnabled = clamshellSwitch.state == .on
         updated.automaticUpdateChecksEnabled =
             autoUpdateCheckSwitch.state == .on
@@ -317,7 +365,6 @@ extension SettingsWindowController {
 
     func dismissWindow() {
         stopPermissionPolling()
-        stopDirtyTracking()
         stopKeyboardMonitor()
         // 结束快捷键录制；resignFirstResponder 会恢复全局/场景快捷键。
         window?.makeFirstResponder(nil)

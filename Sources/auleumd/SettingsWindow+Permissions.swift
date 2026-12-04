@@ -42,10 +42,14 @@ extension SettingsWindowController {
     }
 
     func makeDiagnosticsPage() -> NSView {
+        diagnosticsDisplaysValue.stringValue = "\(NSScreen.screens.count) 块"
         diagnosticsHotkeyValue.stringValue = hotkeyDisplay
         let versionCard = card(containing: [
             diagnosticRow(title: "版本", value: "\(Self.version) (\(Self.build))"),
-            diagnosticRow(title: "显示器", value: "\(NSScreen.screens.count) 块"),
+            diagnosticRow(
+                title: "显示器",
+                valueView: diagnosticsDisplaysValue
+            ),
             diagnosticRow(
                 title: "快捷键",
                 valueView: diagnosticsHotkeyValue

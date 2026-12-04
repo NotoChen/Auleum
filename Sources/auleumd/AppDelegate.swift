@@ -48,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let remoteRegistry = RemoteProcessRegistry()
     var remoteModeOverride: Bool?
     var effectiveRemoteMode = false
+    var lastRemoteActivityAt: TimeInterval?
+    var remoteIdleTimer: Timer?
+    var sessionDisplayOverrideID: CGDirectDisplayID?
     var permissionGuide: PermissionGuideController?
     var settingsWindow: SettingsWindowController?
     var onboardingWindow: OnboardingWindowController?
@@ -120,6 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         inputGuard.processClassificationLookup = { [weak self] pid in
             self?.remoteRegistry.classify(pid) ?? (false, false)
+        }
+        inputGuard.onRemoteActivity = { [weak self] in
+            self?.recordRemoteActivity()
         }
         inputGuard.deviceInspector = HIDDeviceInspector()
         auth = AuthGate()
@@ -296,6 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coverRecoveryItem = nil
         automationTimer?.invalidate()
         automationTimer = nil
+        remoteIdleTimer?.invalidate()
+        remoteIdleTimer = nil
         remoteRegistry.stop()
         remoteRegistry.onChange = nil
         updates?.stop()

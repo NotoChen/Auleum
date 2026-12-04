@@ -4,13 +4,21 @@ import AuleumKit
 extension AppDelegate {
     @objc func screensChanged() {
         sentinel?.refreshDisplays()
+        settingsWindow?.refreshDisplays()
         guard veilOn, !sessionInactive, !systemAsleep else { return }
         let screens = ScreenInventory.current()
         guard !screens.isEmpty else {
             handleShieldFailure("所有显示器已断开")
             return
         }
-        let targets = screens.map(\.displayID)
+        let selection = DisplaySelectionPolicy.select(
+            screens: screens,
+            excludedUUIDs: Set(config.excludedDisplayUUIDs),
+            overrideDisplayID: sessionDisplayOverrideID
+        )
+        let targets = selection.targetDisplayIDs.isEmpty
+            ? screens.map(\.displayID)
+            : selection.targetDisplayIDs
         let ok = shield.isUp
             ? shield.reconfigure(displayIDs: targets)
             : shield.raise(displayIDs: targets)

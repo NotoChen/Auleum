@@ -241,7 +241,8 @@ extension AppDelegate {
             remoteTools: remoteRegistry.snapshot().tools
                 .map(\.displayName)
                 .sorted(),
-            remoteCompatibilityEnabled: config.remoteCompatibilityEnabled
+            remoteCompatibilityEnabled: config.remoteCompatibilityEnabled,
+            sessionSummary: AuditLog.recentSessionSummary()
         )
     }
 

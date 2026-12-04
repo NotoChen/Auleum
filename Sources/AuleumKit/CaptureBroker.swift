@@ -167,14 +167,7 @@ public final class CaptureBroker {
     public func screenshotWindow(to outURL: URL, windowID: UInt32,
                                  options: CaptureOptions = CaptureOptions()) throws -> CaptureResult {
         try sync {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-            try Task.checkCancellation()
-            let selfPID = getpid()
-            guard let window = content.windows.first(where: {
-                $0.windowID == windowID && $0.owningApplication?.processID != selfPID
-            }) else {
-                throw CaptureError.underlying("未找到窗口 ID \(windowID)")
-            }
+            let window = try await self.resolveWindow(windowID: windowID)
             return try await self.captureWindow(window, to: outURL, options: options)
         }
     }
@@ -182,34 +175,90 @@ public final class CaptureBroker {
     /// 按应用名或 bundle identifier 匹配其主窗口并截图（优先面积最大的可见普通窗口）。
     public func screenshotApp(to outURL: URL, query: String,
                               options: CaptureOptions = CaptureOptions()) throws -> CaptureResult {
+        try sync {
+            let window = try await self.resolveAppWindow(query: query)
+            return try await self.captureWindow(window, to: outURL, options: options)
+        }
+    }
+
+    /// 按 CGWindowID 单独录制一个窗口。
+    public func startRecordingWindow(_ recorder: Recorder, to url: URL, windowID: UInt32,
+                                     options: CaptureOptions = CaptureOptions()) throws {
+        try sync {
+            let window = try await self.resolveWindow(windowID: windowID)
+            let (filter, cfg) = try self.makeWindowFilter(window: window, options: options)
+            try Task.checkCancellation()
+            try recorder.start(filter: filter, configuration: cfg, to: url, bitrate: options.bitrate)
+        }
+    }
+
+    /// 按应用名或 bundle identifier 单独录制其主窗口。
+    public func startRecordingApp(_ recorder: Recorder, to url: URL, query: String,
+                                  options: CaptureOptions = CaptureOptions()) throws {
+        try sync {
+            let window = try await self.resolveAppWindow(query: query)
+            let (filter, cfg) = try self.makeWindowFilter(window: window, options: options)
+            try Task.checkCancellation()
+            try recorder.start(filter: filter, configuration: cfg, to: url, bitrate: options.bitrate)
+        }
+    }
+
+    private func resolveWindow(windowID: UInt32) async throws -> SCWindow {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        try Task.checkCancellation()
+        let selfPID = getpid()
+        guard let window = content.windows.first(where: {
+            $0.windowID == windowID && $0.owningApplication?.processID != selfPID
+        }) else {
+            throw CaptureError.underlying("未找到窗口 ID \(windowID)")
+        }
+        return window
+    }
+
+    private func resolveAppWindow(query: String) async throws -> SCWindow {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else {
             throw CaptureError.underlying("--app 不能为空")
         }
-        return try sync {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            try Task.checkCancellation()
-            let selfPID = getpid()
-            let candidates = content.windows.filter { window in
-                guard window.windowLayer == 0,
-                      window.frame.width >= 20,
-                      window.frame.height >= 20,
-                      let app = window.owningApplication,
-                      app.processID != selfPID else {
-                    return false
-                }
-                let name = app.applicationName.lowercased()
-                let bundle = app.bundleIdentifier.lowercased()
-                return name == needle || bundle == needle || name.contains(needle) || bundle.contains(needle)
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        try Task.checkCancellation()
+        let selfPID = getpid()
+        let candidates = content.windows.filter { window in
+            guard window.windowLayer == 0,
+                  window.frame.width >= 20,
+                  window.frame.height >= 20,
+                  let app = window.owningApplication,
+                  app.processID != selfPID else {
+                return false
             }
-            guard let target = candidates.max(by: { lhs, rhs in
-                if lhs.isOnScreen != rhs.isOnScreen { return !lhs.isOnScreen && rhs.isOnScreen }
-                return (lhs.frame.width * lhs.frame.height) < (rhs.frame.width * rhs.frame.height)
-            }) else {
-                throw CaptureError.underlying("未找到匹配「\(query)」的可见窗口")
-            }
-            return try await self.captureWindow(target, to: outURL, options: options)
+            let name = app.applicationName.lowercased()
+            let bundle = app.bundleIdentifier.lowercased()
+            return name == needle || bundle == needle || name.contains(needle) || bundle.contains(needle)
         }
+        guard let target = candidates.max(by: { lhs, rhs in
+            if lhs.isOnScreen != rhs.isOnScreen { return !lhs.isOnScreen && rhs.isOnScreen }
+            return (lhs.frame.width * lhs.frame.height) < (rhs.frame.width * rhs.frame.height)
+        }) else {
+            throw CaptureError.underlying("未找到匹配「\(query)」的可见窗口")
+        }
+        return target
+    }
+
+    private func makeWindowFilter(window: SCWindow,
+                                  options: CaptureOptions) throws -> (SCContentFilter, SCStreamConfiguration) {
+        let scale: CGFloat = resolveOnMain {
+            NSScreen.screens.first(where: { $0.frame.intersects(window.frame) })?.backingScaleFactor
+                ?? NSScreen.main?.backingScaleFactor
+                ?? 2.0
+        }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let cfg = SCStreamConfiguration()
+        cfg.showsCursor = options.cursor
+        cfg.width = try Self.pixelDimension(max(1, window.frame.width), scale: max(1, scale))
+        cfg.height = try Self.pixelDimension(max(1, window.frame.height), scale: max(1, scale))
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.fps)))
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        return (filter, cfg)
     }
 
     private func makeFilter(screen: ScreenSnapshot,
@@ -314,16 +363,7 @@ public final class CaptureBroker {
 
     private func captureWindow(_ window: SCWindow, to outURL: URL,
                                options: CaptureOptions) async throws -> CaptureResult {
-        let scale: CGFloat = resolveOnMain {
-            NSScreen.screens.first(where: { $0.frame.intersects(window.frame) })?.backingScaleFactor
-                ?? NSScreen.main?.backingScaleFactor
-                ?? 2.0
-        }
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let cfg = SCStreamConfiguration()
-        cfg.showsCursor = options.cursor
-        cfg.width = try Self.pixelDimension(max(1, window.frame.width), scale: max(1, scale))
-        cfg.height = try Self.pixelDimension(max(1, window.frame.height), scale: max(1, scale))
+        let (filter, cfg) = try makeWindowFilter(window: window, options: options)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         try Task.checkCancellation()
         return try Self.writePNG(image, to: outURL)

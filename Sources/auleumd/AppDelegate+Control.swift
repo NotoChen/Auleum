@@ -10,7 +10,8 @@ extension AppDelegate {
             return onMain {
                 self.turnOn(
                     trigger: .cli,
-                    protectionMinutes: request.minutes
+                    protectionMinutes: request.minutes,
+                    displayID: request.displayID
                 )
             }
         case "scene":
@@ -25,7 +26,8 @@ extension AppDelegate {
                     trigger: .scene,
                     protectionMinutes: request.minutes
                         ?? self.config.protectionMinutes(for: scene),
-                    scene: scene
+                    scene: scene,
+                    displayID: request.displayID
                 )
             }
         case "off":
@@ -183,6 +185,10 @@ extension AppDelegate {
             "remote_auto_detect": self.config.remoteAutoDetectEnabled
                 ? "on"
                 : "off",
+            "remote_activate_on_input_only": self.config.remoteActivateOnInputOnly
+                ? "on"
+                : "off",
+            "excluded_displays": "\(self.config.excludedDisplayUUIDs.count)",
             "remote_tools": self.remoteRegistry.snapshot().tools
                 .map(\.rawValue)
                 .sorted()

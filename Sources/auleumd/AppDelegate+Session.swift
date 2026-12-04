@@ -26,7 +26,8 @@ extension AppDelegate {
     func turnOn(
         trigger: AuleumTrigger = .manual,
         protectionMinutes: Int? = nil,
-        scene: AuleumScene? = nil
+        scene: AuleumScene? = nil,
+        displayID: CGDirectDisplayID? = nil
     ) -> ControlResponse {
         if state == .active {
             if let protectionMinutes {
@@ -104,9 +105,22 @@ extension AppDelegate {
         sessionTrigger = trigger
         sessionScene = scene
         sessionProtectionMinutes = effectiveMinutes
+        sessionDisplayOverrideID = displayID
         protectionPrompted = false
         if hotkeysNeedRestart {
             startGlobalHotkeyIfPermitted()
+        }
+
+        let displaySelection = DisplaySelectionPolicy.select(
+            screens: screens,
+            excludedUUIDs: Set(config.excludedDisplayUUIDs),
+            overrideDisplayID: displayID
+        )
+        guard !displaySelection.targetDisplayIDs.isEmpty else {
+            sessionDisplayOverrideID = nil
+            return .failure(
+                displayID.map { "找不到显示器 ID \($0)" } ?? "没有可用的显示器"
+            )
         }
 
         func rollback(_ message: String) -> ControlResponse {
@@ -117,6 +131,7 @@ extension AppDelegate {
             sessionTrigger = .manual
             sessionScene = nil
             sessionProtectionMinutes = 0
+            sessionDisplayOverrideID = nil
             protectionDeadline = nil
             protectionPrompted = false
             audit.write("veil_start_failed", [
@@ -126,7 +141,7 @@ extension AppDelegate {
             return .failure(message)
         }
 
-        NSLog("veil.turnOn begin displays=%d", screens.count)
+        NSLog("veil.turnOn begin displays=%d targets=%d", screens.count, displaySelection.targetDisplayIDs.count)
         guard inputGuard.start() else {
             NSLog("veil.turnOn tap FAILED")
             DispatchQueue.main.async { [weak self] in
@@ -143,7 +158,7 @@ extension AppDelegate {
         shield.hidesCursor = config.hideCursorDuringVeil
         shield.remoteMode = effectiveRemoteMode
         shield.backgroundColor = AuleumColor(hex: config.veilColor) ?? .black
-        guard shield.raise(displayIDs: screens.map(\.displayID)) else {
+        guard shield.raise(displayIDs: displaySelection.targetDisplayIDs) else {
             return rollback(shield.lastError ?? "无法建立输出层黑幕，幕帘未开启")
         }
         NSLog("veil.turnOn shield raised")
@@ -239,6 +254,7 @@ extension AppDelegate {
         sessionTrigger = .manual
         sessionScene = nil
         sessionProtectionMinutes = 0
+        sessionDisplayOverrideID = nil
         protectionPrompted = false
         maybeInstallUpdateAfterIdle()
         // 关闭开机自启的延后退出要等幕帘真正撤下后才能执行。

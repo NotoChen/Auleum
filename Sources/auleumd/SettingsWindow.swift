@@ -20,11 +20,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var pages: [SettingsPage: NSView] = [:]
     var navRows: [SettingsPage: AuleumNavRow] = [:]
     var permissionTimer: Timer?
-    var dirtyTimer: Timer?
     var keyboardMonitor: Any?
     var hasLoadedValues = false
     var hasAccessibility = Permissions.hasAccessibility()
     var hasScreenRecording = Permissions.hasScreenRecording()
+    var excludedDisplayUUIDs: Set<String> = []
+    var displaySwitches: [(uuid: String, toggle: NSSwitch)] = []
+    let displaysStack = NSStackView()
 
     let headerTitle = NSTextField(labelWithString: "")
     let headerPill = AuleumStatusPillView(text: "未完成", color: AuleumTheme.danger)
@@ -62,6 +64,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let passwordFallbackSwitch = NSSwitch()
     let remoteCompatibilitySwitch = NSSwitch()
     let remoteAutoSwitch = NSSwitch()
+    let remoteActivateOnInputOnlySwitch = NSSwitch()
     let launchAtLoginSwitch = NSSwitch()
     var launchAtLoginInitial = false
     let autoUpdateCheckSwitch = NSSwitch()
@@ -152,6 +155,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         target: nil,
         action: nil
     )
+    let diagnosticsDisplaysValue = NSTextField(labelWithString: "")
     let diagnosticsHotkeyValue = NSTextField(labelWithString: "")
     let diagnosticsModeValue = NSTextField(labelWithString: "")
     let diagnosticsRemoteValue = NSTextField(labelWithString: "")
@@ -202,9 +206,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             loadValues()
             hasLoadedValues = true
         }
+        refreshDisplays()
         refreshPermissions()
         startPermissionPolling()
-        startDirtyTracking()
+        updateDirtyState()
         startKeyboardMonitor()
         if let window {
             AuleumWindowChrome.centerOnActiveScreen(window)
@@ -237,7 +242,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         stopPermissionPolling()
-        stopDirtyTracking()
         stopKeyboardMonitor()
     }
 
@@ -272,7 +276,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     deinit {
         stopPermissionPolling()
-        stopDirtyTracking()
         stopKeyboardMonitor()
     }
 

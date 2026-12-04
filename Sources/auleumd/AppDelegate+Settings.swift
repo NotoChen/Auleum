@@ -46,6 +46,10 @@ extension AppDelegate {
                         != previous.remoteCompatibilityEnabled
                     || updated.remoteAutoDetectEnabled
                         != previous.remoteAutoDetectEnabled
+                    || updated.remoteActivateOnInputOnly
+                        != previous.remoteActivateOnInputOnly
+                let displaySelectionChanged =
+                    updated.excludedDisplayUUIDs != previous.excludedDisplayUUIDs
                 // 只有定时/空闲自动起幕相关设置变化时才重置调度状态；
                 // 改颜色这类保存不应把已经过的定时窗口重新算一遍。
                 let automationSettingsChanged =
@@ -68,6 +72,9 @@ extension AppDelegate {
                 }
                 self.shield.hidesCursor = updated.hideCursorDuringVeil
                 self.refreshRemoteMode()
+                if displaySelectionChanged, self.veilOn {
+                    self.screensChanged()
+                }
                 self.shield.setBackgroundColor(AuleumColor(hex: updated.veilColor) ?? .black)
                 self.sentinel.preventsClamshellSleep = updated.clamshellModeEnabled
                 if automationSettingsChanged {

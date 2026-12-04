@@ -6,6 +6,8 @@ extension SettingsWindowController {
         for control in [autoUpdateCheckSwitch, autoUpdateInstallSwitch] {
             control.controlSize = .small
             control.translatesAutoresizingMaskIntoConstraints = false
+            control.target = self
+            control.action = #selector(controlDidChange)
         }
 
         updateCheckButton.target = self

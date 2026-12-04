@@ -5,29 +5,58 @@ import Foundation
 extension AppDelegate {
     // MARK: - 远程兼容模式
 
-    /// 远程兼容只在配置开启时生效；手动开关优先于自动识别。
-    var desiredRemoteMode: Bool {
-        guard config.remoteCompatibilityEnabled else { return false }
-        if let remoteModeOverride { return remoteModeOverride }
-        guard config.remoteAutoDetectEnabled else { return false }
-        return !remoteRegistry.snapshot().remotePIDs.isEmpty
+    var remoteEvaluation: RemoteActivityPolicy.Evaluation {
+        RemoteActivityPolicy.evaluate(
+            compatibilityEnabled: config.remoteCompatibilityEnabled,
+            autoDetectEnabled: config.remoteAutoDetectEnabled,
+            activateOnInputOnly: config.remoteActivateOnInputOnly,
+            manualOverride: remoteModeOverride,
+            hasRemoteProcess: !remoteRegistry.snapshot().remotePIDs.isEmpty,
+            lastRemoteActivityAt: lastRemoteActivityAt,
+            now: ProcessInfo.processInfo.systemUptime
+        )
     }
 
-    /// disabled / manual-on / manual-off / auto / auto-idle / auto-off。
+    /// 远程兼容只在配置开启时生效；手动开关优先于自动识别。
+    var desiredRemoteMode: Bool {
+        remoteEvaluation.effectiveRemoteMode
+    }
+
+    /// disabled / manual-on / manual-off / auto / auto-active / auto-standby / auto-idle / auto-off。
     var remoteModeSource: String {
-        guard config.remoteCompatibilityEnabled else { return "disabled" }
-        if let remoteModeOverride {
-            return remoteModeOverride ? "manual-on" : "manual-off"
-        }
-        guard config.remoteAutoDetectEnabled else { return "auto-off" }
-        return remoteRegistry.snapshot().remotePIDs.isEmpty
-            ? "auto-idle"
-            : "auto"
+        remoteEvaluation.source
     }
 
     var remoteToolsSummary: String {
         let names = remoteRegistry.snapshot().toolNames
         return names.isEmpty ? "无" : names
+    }
+
+    /// 收到来自远控进程或虚拟 HID 的实际输入时刷新活跃租约，立即开启兼容并在空闲后回落。
+    func recordRemoteActivity() {
+        lastRemoteActivityAt = ProcessInfo.processInfo.systemUptime
+        refreshRemoteMode()
+        scheduleRemoteIdleFallback()
+    }
+
+    func scheduleRemoteIdleFallback() {
+        remoteIdleTimer?.invalidate()
+        remoteIdleTimer = nil
+        guard config.remoteCompatibilityEnabled,
+              config.remoteAutoDetectEnabled,
+              config.remoteActivateOnInputOnly,
+              remoteModeOverride == nil,
+              effectiveRemoteMode else {
+            return
+        }
+        let timer = Timer(
+            timeInterval: RemoteActivityPolicy.defaultIdleTimeout + 2,
+            repeats: false
+        ) { [weak self] _ in
+            self?.refreshRemoteMode()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        remoteIdleTimer = timer
     }
 
     func refreshRemoteMode() {
@@ -37,16 +66,24 @@ extension AppDelegate {
             }
             return
         }
+        let evaluation = remoteEvaluation
         let previous = effectiveRemoteMode
-        effectiveRemoteMode = desiredRemoteMode
+        effectiveRemoteMode = evaluation.effectiveRemoteMode
+        inputGuard?.remoteStandby = evaluation.standby
         inputGuard?.remoteMode = effectiveRemoteMode
         shield?.remoteMode = effectiveRemoteMode
         shield?.applyCursorVisibility()
+        if !effectiveRemoteMode {
+            remoteIdleTimer?.invalidate()
+            remoteIdleTimer = nil
+        } else if evaluation.source == "auto-active" {
+            scheduleRemoteIdleFallback()
+        }
         updateStatusItem()
         guard previous != effectiveRemoteMode else { return }
         audit?.write("remote_mode_changed", [
             "enabled": effectiveRemoteMode,
-            "source": remoteModeSource,
+            "source": evaluation.source,
             "tools": remoteToolsSummary,
         ])
         if effectiveRemoteMode {
@@ -54,8 +91,8 @@ extension AppDelegate {
         }
     }
 
-    /// 远控模式下把键盘焦点还给下层应用。幕帘窗口不接收键盘，如果 Auleum
-    /// 仍是活动应用（例如刚从状态面板起幕），远控端的按键会全部落在 Auleum
+    /// 远控模式下把键盘焦点还给下层应用。幕帘窗口不接收键盘，如果幕帘
+    /// 仍是活动应用（例如刚从状态面板起幕），远控端的按键会全部落在幕帘
     /// 上，看起来像键盘失灵。异步执行，等面板收起、窗口层级稳定后再让出。
     func relinquishFocusForRemoteMode() {
         // 认证期间不要抢走系统验证面板的焦点。
@@ -80,13 +117,14 @@ extension AppDelegate {
 
     func remoteStatusData() -> [String: String] {
         let snapshot = remoteRegistry.snapshot()
+        let evaluation = remoteEvaluation
         return [
             "remote_mode": effectiveRemoteMode ? "on" : "off",
-            "remote_mode_source": remoteModeSource,
-            "remote_compatibility": config.remoteCompatibilityEnabled
-                ? "on"
-                : "off",
+            "remote_mode_source": evaluation.source,
+            "remote_standby": evaluation.standby ? "yes" : "no",
+            "remote_compatibility": config.remoteCompatibilityEnabled ? "on" : "off",
             "remote_auto_detect": config.remoteAutoDetectEnabled ? "on" : "off",
+            "remote_activate_on_input_only": config.remoteActivateOnInputOnly ? "on" : "off",
             "remote_tools": snapshot.tools.map(\.rawValue).sorted()
                 .joined(separator: ","),
             "remote_tool_names": snapshot.toolNames,

@@ -28,24 +28,34 @@ extension SettingsWindowController {
                 keyCode: binding.keyCode,
                 modifiers: binding.modifiers
             )
+            self?.updateDirtyState()
         }
         hotkeyButton.translatesAutoresizingMaskIntoConstraints = false
         hotkeyButton.widthAnchor.constraint(equalToConstant: 124).isActive = true
         hotkeyButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+        for field in [doubleField, holdField, idleMinutesField, protectionMinutesField] {
+            field.onChange = { [weak self] in
+                self?.updateDirtyState()
+            }
+        }
 
         for control in [
             hideCursorSwitch,
             passwordFallbackSwitch,
             remoteCompatibilitySwitch,
             remoteAutoSwitch,
+            remoteActivateOnInputOnlySwitch,
             launchAtLoginSwitch,
             clamshellSwitch,
         ] {
             control.controlSize = .small
             control.translatesAutoresizingMaskIntoConstraints = false
+            control.target = self
+            control.action = #selector(controlDidChange)
         }
-        remoteCompatibilitySwitch.target = self
         remoteCompatibilitySwitch.action = #selector(remoteCompatibilityChanged)
+        remoteAutoSwitch.action = #selector(remoteCompatibilityChanged)
 
         let rows: [NSView] = [
             AuleumSettingRow(
@@ -85,8 +95,13 @@ extension SettingsWindowController {
             ),
             AuleumSettingRow(
                 title: "自动识别远控",
-                detail: "检测到 UU、向日葵、AnyDesk、RustDesk、屏幕共享等进程时自动开启。",
+                detail: "检测到 UU、向日葵、AnyDesk、RustDesk、屏幕共享等进程时自动响应。",
                 control: remoteAutoSwitch
+            ),
+            AuleumSettingRow(
+                title: "仅远控输入时激活",
+                detail: "避免常驻后台远控服务平时放开手势和指针；收到第一帧远控输入即激活，5 分钟无输入自动回落。",
+                control: remoteActivateOnInputOnlySwitch
             ),
             AuleumSettingRow(
                 title: "开机自启",
@@ -100,6 +115,31 @@ extension SettingsWindowController {
             ),
         ]
         let mainCard = card(containing: rows)
+
+        displaysStack.orientation = .vertical
+        displaysStack.spacing = 10
+        displaysStack.alignment = .leading
+        displaysStack.translatesAutoresizingMaskIntoConstraints = false
+        let displaysHeader = AuleumTheme.label(
+            "按显示器选择遮挡范围（纯 gamma）",
+            size: 12,
+            weight: .semibold
+        )
+        let displaysHint = AuleumTheme.label(
+            "默认全部屏幕参与幕帘；取消勾选某块屏幕后仅遮挡其余屏幕（全不选时自动兜底遮挡全部）。",
+            size: 10.5,
+            color: AuleumTheme.secondaryInk
+        )
+        let displaysCardContent = AuleumTheme.stack(
+            [displaysHeader, displaysHint, displaysStack],
+            spacing: 8,
+            alignment: .leading
+        )
+        displaysStack.widthAnchor.constraint(equalTo: displaysCardContent.widthAnchor).isActive = true
+        let displaysCard = AuleumCardView()
+        displaysCard.contentView.addSubview(displaysCardContent)
+        pin(displaysCardContent, to: displaysCard.contentView)
+        rebuildDisplaySwitches()
 
         let touchIcon = AuleumIconTile(
             symbol: "touchid",
@@ -127,7 +167,7 @@ extension SettingsWindowController {
         noteCard.contentView.addSubview(noteRow)
         pin(noteRow, to: noteCard.contentView)
 
-        return page(views: [mainCard, noteCard], spacing: AuleumTheme.sectionSpacing)
+        return page(views: [mainCard, displaysCard, noteCard], spacing: AuleumTheme.sectionSpacing)
     }
 
     @objc func colorChanged() {

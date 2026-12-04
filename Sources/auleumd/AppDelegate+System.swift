@@ -281,8 +281,17 @@ extension AppDelegate {
     func currentCoverComplete() -> Bool {
         let screens = ScreenInventory.current()
         guard !screens.isEmpty, shield.isUp else { return false }
-        let displayIDs = Set(screens.map(\.displayID))
-        return displayIDs.isSubset(of: shield.coveredDisplayIDs)
+        let selection = DisplaySelectionPolicy.select(
+            screens: screens,
+            excludedUUIDs: Set(config.excludedDisplayUUIDs),
+            overrideDisplayID: sessionDisplayOverrideID
+        )
+        let expected = Set(
+            selection.targetDisplayIDs.isEmpty
+                ? screens.map(\.displayID)
+                : selection.targetDisplayIDs
+        )
+        return expected.isSubset(of: shield.coveredDisplayIDs)
     }
 
     /// 覆盖失败后最多补涂三轮（0.25s / 1s / 3s），之后等待显示器事件或下次唤醒。

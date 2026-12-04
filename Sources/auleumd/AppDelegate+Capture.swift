@@ -150,13 +150,31 @@ extension AppDelegate {
         let caller = requestCaller(request, peer: peer)
         do {
             let options = try captureOptions(request)
-            if let displayID = request.displayID {
+            var targetLabel = "display"
+            if let windowID = request.windowID {
+                try broker.startRecordingWindow(
+                    recorder,
+                    to: URL(fileURLWithPath: out),
+                    windowID: windowID,
+                    options: options
+                )
+                targetLabel = "window:\(windowID)"
+            } else if let appQuery = request.app {
+                try broker.startRecordingApp(
+                    recorder,
+                    to: URL(fileURLWithPath: out),
+                    query: appQuery,
+                    options: options
+                )
+                targetLabel = "app:\(appQuery)"
+            } else if let displayID = request.displayID {
                 try broker.startRecording(
                     recorder,
                     to: URL(fileURLWithPath: out),
                     displayID: displayID,
                     options: options
                 )
+                targetLabel = "display:\(displayID)"
             } else {
                 try broker.startRecording(
                     recorder,
@@ -164,9 +182,11 @@ extension AppDelegate {
                     displayIndex: request.display ?? 0,
                     options: options
                 )
+                targetLabel = "display_index:\(request.display ?? 0)"
             }
             audit.write("record_start", [
                 "path": out,
+                "target": targetLabel,
                 "fps": options.fps,
                 "bitrate": options.bitrate,
                 "veil": veilState,
@@ -178,6 +198,7 @@ extension AppDelegate {
             }
             return ControlResponse(ok: true, message: "开始录制", data: [
                 "path": out,
+                "target": targetLabel,
                 "fps": "\(options.fps)",
                 "bitrate": "\(options.bitrate)",
                 "caller": caller ?? "unknown",

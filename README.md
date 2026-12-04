@@ -114,19 +114,19 @@ xattr -dr com.apple.quarantine /Applications/Auleum.app
 ### 命令行
 
 ```bash
-auleumctl on [--minutes N]          # 起幕
-auleumctl protect --minutes 30      # 起幕并设置保护时长
-auleumctl scene away --minutes 120  # 场景起幕：away / meeting / guest / focus
-auleumctl off                       # 请求解除（Touch ID / 密码兜底）
-auleumctl panic                     # 应急强制撤幕，不验指纹
-auleumctl status                    # JSON 状态
-auleumctl doctor                    # 权限 / 屏 / gamma / tap / 快捷键 / Touch ID / 密码兜底 / 远程兼容 / 审计链
-auleumctl remote on|off|auto        # 远程兼容：手动开 / 手动关 / 回到自动识别
-auleumctl remote status             # 远程兼容状态、检测到的远控工具与输入计数
+auleumctl on [--minutes N] [--display-id ID]          # 起幕（可指定单屏）
+auleumctl protect --minutes 30 [--display-id ID]      # 起幕并设置保护时长
+auleumctl scene away --minutes 120 [--display-id ID]  # 场景起幕：away / meeting / guest / focus
+auleumctl off                                         # 请求解除（Touch ID / 密码兜底）
+auleumctl panic                                       # 应急强制撤幕，不验指纹
+auleumctl status                                      # JSON 状态（含近期会话复盘摘要）
+auleumctl doctor                                      # 权限 / 屏 / gamma / tap / 快捷键 / Touch ID / 密码兜底 / 远程兼容 / 审计链
+auleumctl remote on|off|auto                          # 远程兼容：手动开 / 手动关 / 回到自动识别
+auleumctl remote status                               # 远程兼容状态、检测到的远控工具与输入计数
 
-auleumctl windows                   # 列出可单独截取的应用窗口（CGWindowID）
+auleumctl windows                                     # 列出可单独截取/录制的应用窗口（CGWindowID）
 auleumctl capture --out shot.png [--all | --display-id 1 | --region x,y,w,h | --window ID | --app NAME] [--cursor]
-auleumctl record start --out rec.mp4 [--fps 30] [--bitrate 8000000]
+auleumctl record start --out rec.mp4 [--display N | --display-id ID | --window ID | --app NAME] [--fps 30] [--bitrate 8000000]
 auleumctl record stop
 
 auleumctl audit 20                  # 最近 20 条审计

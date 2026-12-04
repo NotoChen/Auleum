@@ -49,6 +49,11 @@ public struct AuleumConfig: Codable, Equatable {
     public var remoteCompatibilityEnabled: Bool
     /// 检测到常见远控进程时自动进入远程兼容模式。
     public var remoteAutoDetectEnabled: Bool
+    /// 开启时仅在真正收到远控输入后才进入远程兼容，5 分钟无远控输入自动回落严格模式；
+    /// 避免 UU/向日葵/屏幕共享后台常驻服务长期削弱本机手势拦截和光标隐藏。
+    public var remoteActivateOnInputOnly: Bool
+    /// 不参与幕帘遮挡的显示器 UUID 列表（默认空 = 遮挡全部显示器）。
+    public var excludedDisplayUUIDs: [String]
 
     public init(holdToAuthSeconds: Double = 2.0,
                 doubleEscapeSeconds: Double = 0.7,
@@ -73,7 +78,9 @@ public struct AuleumConfig: Codable, Equatable {
                 automaticUpdateChecksEnabled: Bool = true,
                 automaticUpdateInstallsEnabled: Bool = true,
                 remoteCompatibilityEnabled: Bool = true,
-                remoteAutoDetectEnabled: Bool = true) {
+                remoteAutoDetectEnabled: Bool = true,
+                remoteActivateOnInputOnly: Bool = true,
+                excludedDisplayUUIDs: [String] = []) {
         self.holdToAuthSeconds = Self.clamp(holdToAuthSeconds, 0.5...5.0, fallback: 2.0)
         self.doubleEscapeSeconds = Self.clamp(doubleEscapeSeconds, 0.2...2.0, fallback: 0.7)
         self.safetyTimeoutSeconds = Self.clamp(safetyTimeoutSeconds, 0...86_400, fallback: 0)
@@ -111,6 +118,8 @@ public struct AuleumConfig: Codable, Equatable {
         self.automaticUpdateInstallsEnabled = automaticUpdateInstallsEnabled
         self.remoteCompatibilityEnabled = remoteCompatibilityEnabled
         self.remoteAutoDetectEnabled = remoteAutoDetectEnabled
+        self.remoteActivateOnInputOnly = remoteActivateOnInputOnly
+        self.excludedDisplayUUIDs = Self.sanitizeDisplayUUIDs(excludedDisplayUUIDs)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -125,6 +134,7 @@ public struct AuleumConfig: Codable, Equatable {
         case defaultProtectionMinutes, sceneProfiles, clamshellModeEnabled
         case automaticUpdateChecksEnabled, automaticUpdateInstallsEnabled
         case remoteCompatibilityEnabled, remoteAutoDetectEnabled
+        case remoteActivateOnInputOnly, excludedDisplayUUIDs
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -270,6 +280,24 @@ public struct AuleumConfig: Codable, Equatable {
             Bool.self,
             forKey: .remoteAutoDetectEnabled
         )) ?? true
+        remoteActivateOnInputOnly = (try? c.decodeIfPresent(
+            Bool.self,
+            forKey: .remoteActivateOnInputOnly
+        )) ?? true
+        excludedDisplayUUIDs = Self.sanitizeDisplayUUIDs(
+            (try? c.decodeIfPresent([String].self, forKey: .excludedDisplayUUIDs)) ?? []
+        )
+    }
+
+    private static func sanitizeDisplayUUIDs(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
 
     public func sceneProfile(for scene: AuleumScene) -> AuleumSceneProfile {

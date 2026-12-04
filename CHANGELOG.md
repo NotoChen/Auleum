@@ -2,6 +2,24 @@
 
 本项目使用语义化版本号。0.x 版本仍可能调整配置字段和界面结构。
 
+## 0.1.0 — 2026-12-04
+
+### 新特性与体验提升
+
+- **中文显示名本地化为「幕帘」**：在 Finder、Spotlight、启动台、系统设置（隐私与安全性、登录项）以及应用内全部界面显示为「幕帘」，同时保持磁盘包路径 `Auleum.app`、Bundle ID、CLI 与数据目录向后兼容。
+- **远程控制兼容模式与按需激活**：支持 UU 远程、向日葵、AnyDesk、RustDesk、ToDesk、Parsec、屏幕共享等远控工具；默认开启「仅远控输入时激活」，常驻后台服务平时不削弱本机手势拦截、光标隐藏和空闲自动起幕，收到第一帧远控输入即激活并在 5 分钟无远控输入后自动回落。
+- **多屏按屏选择遮挡范围（纯 gamma）**：设置页支持按显示器持久 UUID 独立勾选参与遮挡的屏幕（全不选时自动兜底全部）；`auleumctl on` / `protect` / `scene` 支持 `--display-id <ID>` 单次指定目标屏幕。
+- **窗口 / 应用级截图与录屏**：新增 `auleumctl windows`、`auleumctl capture --window <ID> | --app <NAME>` 以及 `auleumctl record start --window <ID> | --app <NAME>`，配合纯输出层 gamma 幕帘让 Agent 直取真实应用窗口；多屏 `--all` 改并发采集，PNG 走 `CGImageDestination` + `0600` 原子落盘。
+- **轻量保护统计**：`session_summary` 审计补充记录物理误触拦截次数，`auleumctl status` 与状态面板展示累计保护时长、会话数与拦截次数。
+
+### 架构优化与稳定性加固
+
+- 彻底回归纯输出层 gamma 幕帘，移除会触发 macOS 窗口遮挡判定、导致下层 Chromium/WebKit 暂停合成的展示覆盖层。
+- `InputGuard` 迁至独立高优先级 `CFRunLoop` 线程，主快捷键与 4 个场景快捷键合并为单个 `GlobalHotkeyDispatcher` 事件 tap；补拦 `NX_SYSDEFINED` 媒体/功能键，修复 Karabiner 长按 Esc 与优先 Touch ID、远控 Esc 误取消本机认证。
+- `Shield` / `DisplayBlackout` 修复部分屏失败误撤健康屏的问题、撤幕归还 ColorSync（恢复 Night Shift / True Tone）、8-bit LUT 容差调整、认证遮挡层抬升至 990/991、复用缓冲消除 4Hz 主线程堆分配。
+- `ControlServer` 改 `DispatchSource` 并为 `panic` 预留无阻塞快通道；`posix_spawn` 与锁/socket/审计全部补齐 `CLOEXEC`；自动更新复用共享 `URLSession`、校检 3xx 重定向域名、支持 ETag/304、流式边下边算 SHA-256、安装脚本修复 `ps -u` 与 `launchctl kickstart`。
+- `Recorder` 修复停止封尾期被误判空闲及 `AVAssetWriter` 状态未校验崩溃风险；`AuditLog` 改流式分块校验与 20MB 自动轮转；`PermissionWindow` 修复多处定时器泄漏；`SettingsWindow` 移除 0.35s 轮询改事件驱动；拆出纯状态机 `UpdateStateMachine`、`RemoteActivityPolicy`、`DisplaySelectionPolicy` 补齐单元测试。
+
 ## 0.0.1 — 2026-11-25
 
 首个公开版本。仓库名称统一为 `Auleum`；此前没有公开 release，也没有保留旧版本号或 CI 配置。

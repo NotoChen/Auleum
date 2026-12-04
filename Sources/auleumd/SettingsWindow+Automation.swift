@@ -24,6 +24,8 @@ extension SettingsWindowController {
             picker.controlSize = .small
             picker.translatesAutoresizingMaskIntoConstraints = false
             picker.widthAnchor.constraint(equalToConstant: 108).isActive = true
+            picker.target = self
+            picker.action = #selector(controlDidChange)
         }
         let timeControls = AuleumTheme.stack(
             [
@@ -39,7 +41,7 @@ extension SettingsWindowController {
 
         weekdayButtons = ["一", "二", "三", "四", "五", "六", "日"].enumerated().map {
             index, title in
-            let button = NSButton(title: title, target: nil, action: nil)
+            let button = NSButton(title: title, target: self, action: #selector(controlDidChange))
             button.tag = index
             button.setButtonType(.toggle)
             button.bezelStyle = .rounded
@@ -142,6 +144,7 @@ extension SettingsWindowController {
 
     @objc func automationToggled() {
         updateAutomationControls()
+        updateDirtyState()
     }
 
     func date(fromMinutes minutes: Int) -> Date {

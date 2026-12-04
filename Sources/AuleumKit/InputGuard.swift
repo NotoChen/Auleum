@@ -257,6 +257,8 @@ public final class InputGuard {
     public var processClassificationLookup: ((Int32) -> (isRemote: Bool, isDenied: Bool))?
     /// 虚拟 HID 设备识别（私有 SPI，失败时返回 nil）。
     public var deviceInspector: HIDDeviceInspector?
+    /// 收到来自已知远控进程或虚拟 HID 的实际输入时回调（已节流），用于按需激活远程兼容模式。
+    public var onRemoteActivity: (() -> Void)?
 
     /// 认证期间物理输入的放行方式。Touch ID 卡片不需要键鼠，
     /// 系统密码面板则必须收到物理键盘和鼠标。
@@ -269,6 +271,8 @@ public final class InputGuard {
     private let lock = NSLock()
     private var _isEnabled = false
     private var _remoteMode = false
+    private var _remoteStandby = false
+    private var lastRemoteActivityNotifiedAt: TimeInterval = 0
     private var inputCounters = InputGuardCounters()
     private var authenticationInputMode = AuthenticationInputMode.none
     private var tap: CFMachPort?
@@ -335,6 +339,20 @@ public final class InputGuard {
         }
         set {
             setRemoteMode(newValue)
+        }
+    }
+
+    /// 检测到远控进程、正等待第一帧真实远控输入触发兼容模式的待命标志。
+    public var remoteStandby: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _remoteStandby
+        }
+        set {
+            lock.lock()
+            _remoteStandby = newValue
+            lock.unlock()
         }
     }
 
@@ -635,7 +653,8 @@ public final class InputGuard {
         let enabled = isEnabled
         // 未启用时直接放行，避免为每个事件查 IORegistry 和分类来源。
         guard enabled else { return Unmanaged.passUnretained(event) }
-        let remoteMode = self.remoteMode
+        var remoteMode = self.remoteMode
+        let standby = self.remoteStandby
         let sourcePID = Int32(event.getIntegerValueField(.eventSourceUnixProcessID))
         let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
         let sourceUserData = event.getIntegerValueField(.eventSourceUserData)
@@ -643,8 +662,20 @@ public final class InputGuard {
             pid: sourcePID,
             stateID: sourceStateID,
             userData: sourceUserData,
-            event: event
+            event: event,
+            inspectVirtualHID: remoteMode || standby
         )
+        // 待命态一旦收到真实远控进程或虚拟 HID 输入，立即当帧提升为远程兼容模式，
+        // 保证第一帧鼠标移动/点击不丢失，同时通知上层显露指针并续期活跃窗口。
+        if origin == .remoteProcess || origin == .virtualDevice {
+            if standby && !remoteMode {
+                setRemoteMode(true)
+                remoteMode = true
+                notifyRemoteActivity(force: true)
+            } else if remoteMode || standby {
+                notifyRemoteActivity(force: false)
+            }
+        }
         let authInputMode = currentAuthenticationInputMode
         let authenticationMode = authInputMode != .none
         let passwordAuthentication = authInputMode == .password
@@ -803,10 +834,25 @@ public final class InputGuard {
         lock.unlock()
     }
 
+    private func notifyRemoteActivity(force: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let shouldNotify = force || (now - lastRemoteActivityNotifiedAt >= 2.0)
+        if shouldNotify {
+            lastRemoteActivityNotifiedAt = now
+        }
+        lock.unlock()
+        guard shouldNotify else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onRemoteActivity?()
+        }
+    }
+
     private func inputOrigin(pid: Int32,
                              stateID: Int64,
                              userData: Int64,
-                             event: CGEvent) -> InputOrigin {
+                             event: CGEvent,
+                             inspectVirtualHID: Bool) -> InputOrigin {
         let isRemoteProcess: Bool
         let isDeniedProcess: Bool
         if pid != 0 {
@@ -824,12 +870,11 @@ public final class InputGuard {
         }
         var isVirtualDevice = false
         var isDeniedVirtualDevice = false
-        // 只在远程模式、事件看起来像物理输入时才查设备，避免每个事件都走
-        // IORegistry；严格模式下虚拟设备也按物理输入拦，不需要细分。
+        // 只在远程模式或待命态、且事件看起来像物理输入时才查设备，避免每个事件都走 IORegistry。
         if pid == 0,
            stateID == Int64(CGEventSourceStateID.hidSystemState.rawValue),
            userData == 0,
-           remoteMode,
+           inspectVirtualHID,
            let deviceInspector,
            let identity = deviceInspector.identify(event: event) {
             isVirtualDevice = identity.isVirtual

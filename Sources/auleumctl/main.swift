@@ -5,9 +5,11 @@ func usage() -> Never {
     print("""
     auleumctl — 控制幕帘（Auleum）
 
-      auleumctl on [--minutes N]              升起幕帘（纯色 + 拦截物理输入）
-      auleumctl protect [--minutes N]         同 on；并设置本次保护时长
-      auleumctl scene <away|meeting|guest|focus> [--minutes N]
+      auleumctl on [--minutes N] [--display-id ID]
+                                               升起幕帘（纯色 + 拦截物理输入）
+      auleumctl protect [--minutes N] [--display-id ID]
+                                               同 on；并设置本次保护时长
+      auleumctl scene <away|meeting|guest|focus> [--minutes N] [--display-id ID]
                                                使用场景预设起幕
       auleumctl off                           请求解除（双击 Esc / 快捷键 → 验证）
       auleumctl remote on|off|auto|status     远程兼容：手动开/关/恢复自动识别
@@ -19,7 +21,8 @@ func usage() -> Never {
       auleumctl capture [--out PATH] [--display N | --display-id ID | --all | --window ID | --app NAME]
                         [--cursor] [--region x,y,w,h] [--client NAME]
                                                截取桌面或单个窗口/应用（画面中不含幕帘）
-      auleumctl record start [--out PATH] [--display N | --display-id ID] [--fps 30] [--bitrate 8000000] [--client NAME]
+      auleumctl record start [--out PATH] [--display N | --display-id ID | --window ID | --app NAME]
+                             [--fps 30] [--bitrate 8000000] [--client NAME]
       auleumctl record stop
 
       auleumctl audit [N]                     最近 N 条审计（默认 20）
@@ -157,20 +160,22 @@ default:
 let request: ControlRequest
 switch command {
 case "on", "protect":
-    let parsed = parseArgs(args, valueFlags: ["--minutes"])
+    let parsed = parseArgs(args, valueFlags: ["--minutes", "--display-id"])
     guard parsed.positionals.isEmpty else { fail("\(command) 不接受位置参数") }
     request = ControlRequest(
         cmd: command,
+        displayID: uint32Option(parsed, flag: "--display-id"),
         minutes: integerOption(parsed, flag: "--minutes", range: 0...1440)
     )
 case "scene":
-    let parsed = parseArgs(args, valueFlags: ["--minutes"])
+    let parsed = parseArgs(args, valueFlags: ["--minutes", "--display-id"])
     guard parsed.positionals.count == 1,
           let scene = AuleumScene(rawValue: parsed.positionals[0]) else {
         fail("场景必须是 away、meeting、guest 或 focus")
     }
     request = ControlRequest(
         cmd: "scene",
+        displayID: uint32Option(parsed, flag: "--display-id"),
         minutes: integerOption(parsed, flag: "--minutes", range: 0...1440),
         scene: scene.rawValue
     )
@@ -232,9 +237,17 @@ case "record":
     if action == "start" {
         let parsed = parseArgs(
             rest,
-            valueFlags: ["--out", "--display", "--display-id", "--fps", "--bitrate", "--client"]
+            valueFlags: ["--out", "--display", "--display-id", "--window", "--app", "--fps", "--bitrate", "--client"]
         )
         guard parsed.positionals.isEmpty else { fail("record start 不接受位置参数") }
+        let windowID = uint32Option(parsed, flag: "--window")
+        let appQuery = parsed.values["--app"]
+        if windowID != nil && appQuery != nil {
+            fail("--window 与 --app 不能同时指定")
+        }
+        if (windowID != nil || appQuery != nil) && (parsed.values["--display"] != nil || parsed.values["--display-id"] != nil) {
+            fail("--window / --app 不能与 --display / --display-id 同时使用")
+        }
         request = ControlRequest(
             cmd: "record_start",
             out: parsed.values["--out"],
@@ -242,7 +255,9 @@ case "record":
             displayID: uint32Option(parsed, flag: "--display-id"),
             fps: integerOption(parsed, flag: "--fps", range: 1...60),
             bitrate: integerOption(parsed, flag: "--bitrate", range: 0...200_000_000),
-            client: clientName(from: parsed)
+            client: clientName(from: parsed),
+            windowID: windowID,
+            app: appQuery
         )
     } else if action == "stop" {
         let parsed = parseArgs(rest)
