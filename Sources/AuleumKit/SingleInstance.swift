@@ -12,16 +12,22 @@ public final class SingleInstance {
 
     /// 返回 true 表示拿到锁（本进程是唯一实例）。
     public func acquire() -> Bool {
+        if fd >= 0 { return true }
         Paths.ensureSupportDir()
-        fd = open(path, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else { return false }
-        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            close(fd)
-            fd = -1
+        // O_CLOEXEC：避免更新脚本等子进程继承 daemon.lock 导致新实例抢不到锁。
+        let opened = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard opened >= 0 else { return false }
+        if flock(opened, LOCK_EX | LOCK_NB) != 0 {
+            close(opened)
             return false
         }
+        fd = opened
         let pid = "\(getpid())\n"
-        pid.withCString { ftruncate(fd, 0); write(fd, $0, strlen($0)) }
+        pid.withCString {
+            _ = ftruncate(opened, 0)
+            _ = lseek(opened, 0, SEEK_SET)
+            _ = write(opened, $0, strlen($0))
+        }
         return true
     }
 

@@ -150,12 +150,54 @@ struct UpdateTests {
         }
     }
 
-    @Test("Prerelease labels cannot traverse paths")
+    @Test("Prerelease labels cannot traverse paths or be empty")
     func prereleaseSanitization() {
         #expect(UpdateVersion("1.0.0-beta.2") != nil)
         #expect(UpdateVersion("1.0.0-../evil") == nil)
         #expect(UpdateVersion("1.0.0-beta/1") == nil)
         #expect(UpdateVersion("1.0.0-测试") == nil)
+        #expect(UpdateVersion("1.0.0-") == nil)
+        #expect(UpdateVersion("1.0.0-..") == nil)
+        #expect(UpdateVersion("1.0.0-alpha..1") == nil)
+    }
+
+    @Test("Checksum parser handles spaces and release prefers SHA256SUMS over dmg.sha256")
+    func checksumSpacesAndAssetSelection() throws {
+        let hash = String(repeating: "a", count: 64)
+        let text = "\(hash)  Auleum 0.0.2.zip\n"
+        #expect(UpdateChecksum.parse(text, matching: "Auleum 0.0.2.zip") == hash)
+
+        let json = """
+        {
+          "tag_name": "v0.0.2",
+          "name": "Auleum 0.0.2",
+          "body": "Notes",
+          "html_url": "https://github.com/NotoChen/Auleum/releases/tag/v0.0.2",
+          "assets": [
+            {
+              "name": "Auleum-0.0.2.dmg.sha256",
+              "browser_download_url": "https://github.com/NotoChen/Auleum/releases/download/v0.0.2/Auleum-0.0.2.dmg.sha256"
+            },
+            {
+              "name": "Auleum-0.0.2.SHA256SUMS",
+              "browser_download_url": "https://github.com/NotoChen/Auleum/releases/download/v0.0.2/Auleum-0.0.2.SHA256SUMS"
+            },
+            {
+              "name": "Auleum-0.0.2.zip",
+              "browser_download_url": "https://github.com/NotoChen/Auleum/releases/download/v0.0.2/Auleum-0.0.2.zip"
+            }
+          ]
+        }
+        """
+        let result = try UpdateChecker.parseRelease(
+            data: Data(json.utf8),
+            currentVersion: UpdateVersion("0.0.1")!
+        )
+        if case let .available(release) = result {
+            #expect(release.checksumName == "Auleum-0.0.2.SHA256SUMS")
+        } else {
+            Issue.record("Expected available release")
+        }
     }
 
     private static let releaseJSON = """

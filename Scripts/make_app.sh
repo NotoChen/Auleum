@@ -30,6 +30,13 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/MenuBarIcon.png "$APP/Contents/Resources/MenuBarIcon.png"
 cp Resources/MenuBarIcon@2x.png "$APP/Contents/Resources/MenuBarIcon@2x.png"
 cp Resources/MenuBarIcon@3x.png "$APP/Contents/Resources/MenuBarIcon@3x.png"
+for lproj in Resources/*.lproj; do
+    if [ -d "$lproj" ]; then
+        cp -R "$lproj" "$APP/Contents/Resources/"
+        target_strings="$APP/Contents/Resources/$(basename "$lproj")/InfoPlist.strings"
+        [ -f "$target_strings" ] && plutil -convert binary1 "$target_strings"
+    fi
+done
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 
 echo "==> codesign (identity: $SIGN_ID)"

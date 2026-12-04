@@ -8,7 +8,12 @@ final class HotkeyRecorderButton: NSButton {
     var onRecordingStateChange: ((Bool) -> Void)?
 
     var binding: HotkeyBinding {
-        didSet { updateTitle() }
+        didSet {
+            if isRecording {
+                isRecording = false
+            }
+            updateTitle()
+        }
     }
     private(set) var isRecording = false {
         didSet {
@@ -63,14 +68,14 @@ final class HotkeyRecorderButton: NSButton {
     }
 
     @objc private func beginRecording() {
+        guard window?.makeFirstResponder(self) == true else { return }
         isRecording = true
         title = "请按组合键…"
         applyStyle()
-        window?.makeFirstResponder(self)
     }
 
-    /// 点击别处、关闭窗口或按 Esc 都视为取消，并恢复原快捷键显示。
-    private func cancelRecording() {
+    /// 点击别处、关闭窗口、切场景或按 Esc 都视为取消，并恢复原快捷键显示。
+    func cancelRecording() {
         guard isRecording else { return }
         isRecording = false
         updateTitle()

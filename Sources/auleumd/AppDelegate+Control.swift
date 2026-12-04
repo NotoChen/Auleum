@@ -6,14 +6,7 @@ extension AppDelegate {
 
     func handle(_ request: ControlRequest, peer: ProcessPeer?) -> ControlResponse {
         switch request.cmd {
-        case "on":
-            return onMain {
-                self.turnOn(
-                    trigger: .cli,
-                    protectionMinutes: request.minutes
-                )
-            }
-        case "protect":
+        case "on", "protect":
             return onMain {
                 self.turnOn(
                     trigger: .cli,
@@ -101,12 +94,14 @@ extension AppDelegate {
             return doctorReport()
         case "capture":
             return capture(request, peer: peer)
+        case "windows":
+            return listWindows(peer: peer)
         case "record_start":
             return recordStart(request, peer: peer)
         case "record_stop":
             return recordStop()
         case "audit":
-            let count = request.display ?? 20
+            let count = request.limit ?? request.display ?? 20
             guard count > 0, count <= 10_000 else {
                 return .failure("audit 条数必须在 1–10000 之间")
             }
@@ -122,7 +117,7 @@ extension AppDelegate {
         let inputStats = inputGuard.counters()
         let screens = ScreenInventory.current()
         let coveredIDs = screens.filter {
-            shield.displayIDs.contains($0.displayID)
+            shield.coveredDisplayIDs.contains($0.displayID)
         }.map(\.displayID)
         let hotkeyText = HotkeyPolicy.displayString(
             keyCode: config.hotkeyKeyCode,
@@ -131,8 +126,11 @@ extension AppDelegate {
         let sceneHotkeyText = AuleumScene.allCases.map {
             "\($0.rawValue)=\(config.sceneHotkey(for: $0).displayString)"
         }.joined(separator: ",")
-        let sceneHotkeyActiveCount = sceneHotkeys.values.filter(\.isActive).count
-        let data: [String: String] = [
+        let hotkeyActive = hotkeyDispatcher?.isActive == true
+        let expectedSceneCount = AuleumScene.allCases.filter { config.sceneHotkey(for: $0).isValid }.count
+        let sceneHotkeyActiveCount = hotkeyActive ? expectedSceneCount : 0
+        let summary = AuditLog.recentSessionSummary()
+        var data: [String: String] = [
             "veil": veilOn ? "on" : "off",
             "displays": "\(NSScreen.screens.count)",
             "display_ids": screens.map { "\($0.displayID)" }.joined(separator: ","),
@@ -151,9 +149,9 @@ extension AppDelegate {
             "double_escape": "\(config.doubleEscapeSeconds)s",
             "veil_color": config.veilColor,
             "hotkey": hotkeyText,
-            "global_hotkey": globalHotkey?.isActive == true ? "active" : "inactive",
+            "global_hotkey": hotkeyActive ? "active" : "inactive",
             "scene_hotkeys": sceneHotkeyText,
-            "scene_hotkeys_active": "\(sceneHotkeyActiveCount)/\(sceneHotkeys.count)",
+            "scene_hotkeys_active": "\(sceneHotkeyActiveCount)/\(expectedSceneCount)",
             "accessibility": Permissions.hasAccessibility() ? "granted" : "missing",
             "screen_recording": Permissions.hasScreenRecording() ? "granted" : "missing",
             "input_gestures": veilOn
@@ -202,6 +200,17 @@ extension AppDelegate {
             "update_auto_check": self.config.automaticUpdateChecksEnabled ? "on" : "off",
             "update_auto_install": self.config.automaticUpdateInstallsEnabled ? "on" : "off",
         ]
+        if let summary {
+            data["recent_sessions"] = "\(summary.sessionCount)"
+            data["recent_protected_seconds"] = "\(summary.totalDurationSeconds)"
+            data["recent_physical_blocked"] = "\(summary.totalPhysicalBlocked)"
+            if let lastDuration = summary.lastDurationSeconds {
+                data["last_session_seconds"] = "\(lastDuration)"
+            }
+            if let lastReason = summary.lastReason {
+                data["last_session_reason"] = lastReason
+            }
+        }
         return ControlResponse(ok: true, message: veilOn ? "幕帘已开启" : "幕帘已关闭", data: data)
     }
 

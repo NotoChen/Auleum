@@ -22,6 +22,11 @@ public enum InputOrigin: Equatable {
     case virtualDevice
     case deniedProcess
     case deniedVirtualDevice
+
+    /// 属于本机物理键盘或其本地重映射（如 Karabiner），退幕时应优先 Touch ID。
+    public var isLocalPhysical: Bool {
+        self == .physical || self == .deniedVirtualDevice
+    }
 }
 
 /// 只用于诊断的计数；帮助判断远控键鼠最终被归为哪一类。
@@ -64,8 +69,11 @@ public enum InputPolicy {
             return .synthetic
         }
         guard sourceUserData == 0 else { return .synthetic }
+        if isDeniedVirtualDevice {
+            return .deniedVirtualDevice
+        }
         if isVirtualDevice {
-            return isDeniedVirtualDevice ? .deniedVirtualDevice : .virtualDevice
+            return .virtualDevice
         }
         return .physical
     }
@@ -136,13 +144,13 @@ public enum InputPolicy {
             }
         }
         switch origin {
-        case .deniedProcess, .deniedVirtualDevice:
+        case .deniedProcess:
             return .block
         case .remoteProcess, .synthetic:
             return .pass
         case .virtualDevice:
             return remoteMode ? .pass : .block
-        case .physical:
+        case .physical, .deniedVirtualDevice:
             if rawEventType == CGEventType.keyDown.rawValue, keyCode == 53, !isRepeat {
                 return .beginHold
             }
@@ -158,11 +166,15 @@ struct DoubleEscapeRecognizer {
     private var lastDownAt: Date?
 
     /// 返回 true 表示这是窗口内的第二次按下，应触发退出。
+    /// 拒绝负时间差（NTP 回拨时不会把几分钟前的按压误算在窗口内）。
     mutating func registerDown(at now: Date = Date(), window: TimeInterval) -> Bool {
         let boundedWindow = max(0.1, window)
-        if let lastDownAt, now.timeIntervalSince(lastDownAt) <= boundedWindow {
-            self.lastDownAt = nil
-            return true
+        if let lastDownAt {
+            let dt = now.timeIntervalSince(lastDownAt)
+            if dt >= 0, dt <= boundedWindow {
+                self.lastDownAt = nil
+                return true
+            }
         }
         lastDownAt = now
         return false
@@ -186,8 +198,14 @@ struct ReenableCircuitBreaker {
     private(set) var isTripped = false
 
     mutating func recordAttempt(at now: Date = Date()) -> Bool {
-        if let windowStart, now.timeIntervalSince(windowStart) <= Self.window {
-            attempts += 1
+        if let windowStart {
+            let dt = now.timeIntervalSince(windowStart)
+            if dt >= 0, dt <= Self.window {
+                attempts += 1
+            } else {
+                self.windowStart = now
+                attempts = 1
+            }
         } else {
             self.windowStart = now
             attempts = 1
@@ -200,8 +218,9 @@ struct ReenableCircuitBreaker {
     }
 
     mutating func resetIfStable(at now: Date = Date()) -> Bool {
-        guard let lastAttempt,
-              now.timeIntervalSince(lastAttempt) >= Self.stableResetInterval else {
+        guard let lastAttempt else { return false }
+        let dt = now.timeIntervalSince(lastAttempt)
+        guard dt >= Self.stableResetInterval else {
             return false
         }
         attempts = 0
@@ -234,6 +253,8 @@ public final class InputGuard {
     public var remoteProcessLookup: ((Int32) -> Bool)?
     /// 已知需要拦截的虚拟 HID/重映射进程查询。
     public var deniedProcessLookup: ((Int32) -> Bool)?
+    /// 单次查锁返回 `(isRemote, isDenied)`，避免每个非零 PID 事件加两次锁。
+    public var processClassificationLookup: ((Int32) -> (isRemote: Bool, isDenied: Bool))?
     /// 虚拟 HID 设备识别（私有 SPI，失败时返回 nil）。
     public var deviceInspector: HIDDeviceInspector?
 
@@ -254,11 +275,49 @@ public final class InputGuard {
     private var gestureTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var gestureRunLoopSource: CFRunLoopSource?
+    private var tapRunLoop: CFRunLoop?
+    private var tapThread: Thread?
+    private var tapGeneration: UInt64 = 0
     private var holdWorkItem: DispatchWorkItem?
     private var escDown = false
-    private var escapeTap = DoubleEscapeRecognizer()
+    private var holdOrigin: InputOrigin = .physical
+    private var localEscapeTap = DoubleEscapeRecognizer()
+    private var remoteEscapeTap = DoubleEscapeRecognizer()
     private var failureReported = false
     private var reenableBreaker = ReenableCircuitBreaker()
+    private var lastModifierFlags: CGEventFlags = []
+
+    /// 独立高优先级 RunLoop 线程承载 HID/手势事件 tap，避免主线程 UI 抖动导致系统超时禁用 tap。
+    private final class TapThread: Thread {
+        private let ready = DispatchSemaphore(value: 0)
+        private(set) var runLoop: CFRunLoop?
+
+        override func main() {
+            autoreleasepool {
+                let current = CFRunLoopGetCurrent()
+                runLoop = current
+                // 空转源保持 RunLoop 在添加/移除 tap source 之间不退出。
+                var context = CFRunLoopSourceContext()
+                let keepAlive = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context)
+                if let keepAlive {
+                    CFRunLoopAddSource(current, keepAlive, .commonModes)
+                }
+                ready.signal()
+                CFRunLoopRun()
+                if let keepAlive {
+                    CFRunLoopRemoveSource(current, keepAlive, .commonModes)
+                }
+            }
+        }
+
+        func startAndWaitForRunLoop() -> CFRunLoop? {
+            name = "io.github.notochen.auleum.input-guard"
+            qualityOfService = .userInteractive
+            start()
+            _ = ready.wait(timeout: .now() + 2)
+            return runLoop
+        }
+    }
 
     public init() {}
 
@@ -283,13 +342,18 @@ public final class InputGuard {
         lock.lock()
         let changed = _remoteMode != on
         _remoteMode = on
-        lock.unlock()
-        if changed, on {
-            // 切换模式时丢弃正在进行的 Esc 手势，避免旧状态跨模式触发验证。
+        if changed {
+            // 任意方向切换模式都丢弃正在进行的 Esc 手势，避免旧状态跨模式触发验证。
             escDown = false
-            escapeTap.reset()
-            cancelHold()
+            localEscapeTap.reset()
+            remoteEscapeTap.reset()
+            let item = holdWorkItem
+            holdWorkItem = nil
+            lock.unlock()
+            item?.cancel()
+            return
         }
+        lock.unlock()
     }
 
     public func counters() -> InputGuardCounters {
@@ -339,17 +403,28 @@ public final class InputGuard {
             return false
         }
 
+        let thread = TapThread()
+        guard let runLoop = thread.startAndWaitForRunLoop() else {
+            CFMachPortInvalidate(primaryTap)
+            CFMachPortInvalidate(gestureTap)
+            return false
+        }
+
         lock.lock()
+        tapGeneration &+= 1
         self.tap = primaryTap
         self.gestureTap = gestureTap
         self.runLoopSource = primarySource
         self.gestureRunLoopSource = gestureSource
+        self.tapRunLoop = runLoop
+        self.tapThread = thread
         failureReported = false
         reenableBreaker = ReenableCircuitBreaker()
         lock.unlock()
 
-        CFRunLoopAddSource(CFRunLoopGetMain(), primarySource, .commonModes)
-        CFRunLoopAddSource(CFRunLoopGetMain(), gestureSource, .commonModes)
+        CFRunLoopAddSource(runLoop, primarySource, .commonModes)
+        CFRunLoopAddSource(runLoop, gestureSource, .commonModes)
+        CFRunLoopWakeUp(runLoop)
         CGEvent.tapEnable(tap: primaryTap, enable: true)
         CGEvent.tapEnable(tap: gestureTap, enable: true)
 
@@ -363,13 +438,19 @@ public final class InputGuard {
     public func setEnabled(_ on: Bool) {
         lock.lock()
         _isEnabled = on
-        if !on { authenticationInputMode = .none }
-        lock.unlock()
         if !on {
+            authenticationInputMode = .none
             escDown = false
-            escapeTap.reset()
-            cancelHold()
+            localEscapeTap.reset()
+            remoteEscapeTap.reset()
+            lastModifierFlags = []
+            let item = holdWorkItem
+            holdWorkItem = nil
+            lock.unlock()
+            item?.cancel()
+            return
         }
+        lock.unlock()
     }
 
     /// Touch ID 面板显示期间，物理键盘/鼠标仍被吞掉；Touch ID 使用独立硬件。
@@ -388,12 +469,17 @@ public final class InputGuard {
     private func setAuthenticationInputMode(_ mode: AuthenticationInputMode) {
         lock.lock()
         authenticationInputMode = mode
-        lock.unlock()
         if mode != .none {
             escDown = false
-            escapeTap.reset()
-            cancelHold()
+            localEscapeTap.reset()
+            remoteEscapeTap.reset()
+            let item = holdWorkItem
+            holdWorkItem = nil
+            lock.unlock()
+            item?.cancel()
+            return
         }
+        lock.unlock()
     }
 
     private var currentAuthenticationInputMode: AuthenticationInputMode {
@@ -408,58 +494,75 @@ public final class InputGuard {
         let enabled = _isEnabled
         let primary = tap
         let gesture = gestureTap
+        let gen = tapGeneration
         lock.unlock()
 
         guard enabled else { return true }
         guard let primary, let gesture else {
-            reportUnavailable()
+            reportUnavailable(generation: gen)
             return false
         }
 
-        for tap in [primary, gesture] where !CGEvent.tapIsEnabled(tap: tap) {
-            guard reenable(tap) else {
-                reportUnavailable()
+        for target in [primary, gesture] where !CGEvent.tapIsEnabled(tap: target) {
+            guard isCurrentGeneration(gen) else { return true }
+            guard reenable(target, generation: gen) else {
+                reportUnavailable(generation: gen)
                 return false
             }
         }
+        guard isCurrentGeneration(gen) else { return true }
         let ok = CGEvent.tapIsEnabled(tap: primary) && CGEvent.tapIsEnabled(tap: gesture)
         if ok {
-            resetFailure()
+            resetFailure(generation: gen)
             lock.lock()
-            _ = reenableBreaker.resetIfStable()
+            if tapGeneration == gen {
+                _ = reenableBreaker.resetIfStable()
+            }
             lock.unlock()
         } else {
-            reportUnavailable()
+            reportUnavailable(generation: gen)
         }
         return ok
     }
 
     public func stop() {
         lock.lock()
+        tapGeneration &+= 1
         let primary = tap
         let gesture = gestureTap
         let primarySource = runLoopSource
         let gestureSource = gestureRunLoopSource
+        let runLoop = tapRunLoop
         tap = nil
         gestureTap = nil
         runLoopSource = nil
         gestureRunLoopSource = nil
+        tapRunLoop = nil
+        tapThread = nil
         _isEnabled = false
         authenticationInputMode = .none
         failureReported = false
         reenableBreaker = ReenableCircuitBreaker()
+        escDown = false
+        localEscapeTap.reset()
+        remoteEscapeTap.reset()
+        lastModifierFlags = []
+        let item = holdWorkItem
+        holdWorkItem = nil
         lock.unlock()
 
-        escDown = false
-        escapeTap.reset()
-        cancelHold()
+        item?.cancel()
         if let primary { CGEvent.tapEnable(tap: primary, enable: false) }
         if let gesture { CGEvent.tapEnable(tap: gesture, enable: false) }
-        if let primarySource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), primarySource, .commonModes)
-        }
-        if let gestureSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), gestureSource, .commonModes)
+        if let runLoop {
+            if let primarySource {
+                CFRunLoopRemoveSource(runLoop, primarySource, .commonModes)
+            }
+            if let gestureSource {
+                CFRunLoopRemoveSource(runLoop, gestureSource, .commonModes)
+            }
+            CFRunLoopStop(runLoop)
+            CFRunLoopWakeUp(runLoop)
         }
         if let primary { CFMachPortInvalidate(primary) }
         if let gesture { CFMachPortInvalidate(gesture) }
@@ -478,6 +581,8 @@ public final class InputGuard {
             .tabletPointer, .tabletProximity,
         ]
         for type in types { mask |= (CGEventMask(1) << type.rawValue) }
+        // NX_SYSDEFINED (14)：顶排亮度、音量、媒体、调度中心、启动台等功能键。
+        mask |= (CGEventMask(1) << 14)
 
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
         return CGEvent.tapCreate(
@@ -517,8 +622,12 @@ public final class InputGuard {
 
     private func handlePrimary(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if !reenable(tap) {
-                reportUnavailable()
+            lock.lock()
+            let primary = tap
+            let gen = tapGeneration
+            lock.unlock()
+            if !reenable(primary, generation: gen) {
+                reportUnavailable(generation: gen)
             }
             return nil
         }
@@ -526,11 +635,6 @@ public final class InputGuard {
         let enabled = isEnabled
         // 未启用时直接放行，避免为每个事件查 IORegistry 和分类来源。
         guard enabled else { return Unmanaged.passUnretained(event) }
-        // 修饰键本身不产生任何操作。幕帘开启瞬间如果吞掉 ⌃⌥⌘ 的 key-up，
-        // WindowServer 会认为它们仍被按住，后续远控/Agent 输入全部带修饰键。
-        if type == .flagsChanged {
-            return Unmanaged.passUnretained(event)
-        }
         let remoteMode = self.remoteMode
         let sourcePID = Int32(event.getIntegerValueField(.eventSourceUnixProcessID))
         let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
@@ -541,13 +645,37 @@ public final class InputGuard {
             userData: sourceUserData,
             event: event
         )
+        let authInputMode = currentAuthenticationInputMode
+        let authenticationMode = authInputMode != .none
+        let passwordAuthentication = authInputMode == .password
+
+        if type == .flagsChanged {
+            // 密码认证态绝不放行普通合成修饰键；非密码态对物理 CapsLock(57)/Fn(63) 拦截，
+            // 其余修饰键释放（⌃⌥⌘ 等）放行，防止起幕快捷键抬起被吞导致修饰键黏连。
+            if passwordAuthentication && (origin == .synthetic || origin == .deniedProcess) {
+                return nil
+            }
+            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            if !passwordAuthentication && origin.isLocalPhysical && (keyCode == 57 || keyCode == 63) {
+                return nil
+            }
+            let currentMods = event.flags.intersection(HotkeyPolicy.relevantModifiers)
+            lock.lock()
+            let previousMods = lastModifierFlags
+            lastModifierFlags = currentMods
+            lock.unlock()
+            // 放行非物理来源（合成/远控）和修饰键释放事件；纯物理新按下且非密码态时拦截。
+            if !passwordAuthentication && origin.isLocalPhysical {
+                let isRelease = currentMods.rawValue < previousMods.rawValue || currentMods.isEmpty
+                return isRelease ? Unmanaged.passUnretained(event) : nil
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
         let keyCode: Int64? = (type == .keyDown || type == .keyUp)
             ? event.getIntegerValueField(.keyboardEventKeycode)
             : nil
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        let authInputMode = currentAuthenticationInputMode
-        let authenticationMode = authInputMode != .none
-        let passwordAuthentication = authInputMode == .password
         let flags = event.flags
 
         let canTriggerExit = enabled && InputPolicy.canTriggerExitGesture(
@@ -556,7 +684,10 @@ public final class InputGuard {
         )
         if canTriggerExit, let keyCode,
            type == .keyDown || type == .keyUp {
-            if authenticationMode, keyCode == 53 {
+            // Touch ID 认证期间只允许本机物理键盘（含 Karabiner）按 Esc 取消，
+            // 避免远控用户在 Vim/弹窗里按 Esc 误取消本机 Touch ID 面板。
+            let canCancelAuth = passwordAuthentication || origin.isLocalPhysical
+            if authenticationMode, keyCode == 53, canCancelAuth {
                 if type == .keyDown, !isRepeat {
                     DispatchQueue.main.async { [weak self] in
                         self?.onCancelAuthentication?()
@@ -596,15 +727,23 @@ public final class InputGuard {
                 }
             }
 
-            if !authenticationMode, keyCode == 53, type == .keyDown, !isRepeat {
-                if escapeTap.registerDown(window: doubleEscapeSeconds) {
+            // 远控输入在远程软件里经常连按 Esc（Vim/取消弹窗），仅本机物理来源走双击 Esc；
+            // 远控用户可通过撤幕快捷键退出，避免误触退出认证。
+            if !authenticationMode, origin.isLocalPhysical, keyCode == 53, type == .keyDown, !isRepeat {
+                lock.lock()
+                let triggered = localEscapeTap.registerDown(window: doubleEscapeSeconds)
+                if triggered {
                     escDown = false
-                    cancelHold()
+                    let item = holdWorkItem
+                    holdWorkItem = nil
+                    lock.unlock()
+                    item?.cancel()
                     DispatchQueue.main.async { [weak self] in
                         self?.onHoldEscape?(origin)
                     }
                     return nil
                 }
+                lock.unlock()
             }
         }
 
@@ -626,13 +765,9 @@ public final class InputGuard {
         case .block:
             return nil
         case .beginHold:
-            if !escDown {
-                escDown = true
-                scheduleHold()
-            }
+            scheduleHold(origin: origin)
             return nil
         case .cancelHold:
-            escDown = false
             cancelHold()
             return nil
         }
@@ -672,10 +807,21 @@ public final class InputGuard {
                              stateID: Int64,
                              userData: Int64,
                              event: CGEvent) -> InputOrigin {
-        let isRemoteProcess = pid != 0
-            && (remoteProcessLookup?(pid) ?? false)
-        let isDeniedProcess = pid != 0
-            && (deniedProcessLookup?(pid) ?? false)
+        let isRemoteProcess: Bool
+        let isDeniedProcess: Bool
+        if pid != 0 {
+            if let lookup = processClassificationLookup {
+                let classified = lookup(pid)
+                isRemoteProcess = classified.isRemote
+                isDeniedProcess = classified.isDenied
+            } else {
+                isRemoteProcess = remoteProcessLookup?(pid) ?? false
+                isDeniedProcess = deniedProcessLookup?(pid) ?? false
+            }
+        } else {
+            isRemoteProcess = false
+            isDeniedProcess = false
+        }
         var isVirtualDevice = false
         var isDeniedVirtualDevice = false
         // 只在远程模式、事件看起来像物理输入时才查设备，避免每个事件都走
@@ -702,8 +848,12 @@ public final class InputGuard {
 
     private func handleGesture(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if !reenable(gestureTap) {
-                reportUnavailable()
+            lock.lock()
+            let gesture = gestureTap
+            let gen = tapGeneration
+            lock.unlock()
+            if !reenable(gesture, generation: gen) {
+                reportUnavailable(generation: gen)
             }
             return nil
         }
@@ -712,10 +862,20 @@ public final class InputGuard {
         return remoteMode ? Unmanaged.passUnretained(event) : nil
     }
 
-    private func reenable(_ target: CFMachPort?) -> Bool {
-        guard let target else { return false }
+    private func isCurrentGeneration(_ generation: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return tapGeneration == generation
+    }
+
+    private func reenable(_ target: CFMachPort?, generation: UInt64) -> Bool {
+        guard let target, isCurrentGeneration(generation) else { return false }
         if !CGEvent.tapIsEnabled(tap: target) {
             lock.lock()
+            guard tapGeneration == generation else {
+                lock.unlock()
+                return false
+            }
             if reenableBreaker.isTripped {
                 lock.unlock()
                 return false
@@ -728,35 +888,60 @@ public final class InputGuard {
         return CGEvent.tapIsEnabled(tap: target)
     }
 
-    private func scheduleHold() {
-        cancelHold()
+    private func scheduleHold(origin: InputOrigin) {
+        lock.lock()
+        guard !escDown else {
+            lock.unlock()
+            return
+        }
+        escDown = true
+        holdOrigin = origin
+        let previous = holdWorkItem
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isEnabled, self.escDown else { return }
-            self.onHoldEscape?(.physical)
+            guard let self else { return }
+            self.lock.lock()
+            let shouldFire = self._isEnabled && self.escDown
+            let triggerOrigin = self.holdOrigin
+            self.lock.unlock()
+            guard shouldFire else { return }
+            self.onHoldEscape?(triggerOrigin)
         }
         holdWorkItem = item
+        lock.unlock()
+        previous?.cancel()
         DispatchQueue.main.asyncAfter(deadline: .now() + holdToAuthSeconds, execute: item)
     }
 
     private func cancelHold() {
-        holdWorkItem?.cancel()
+        lock.lock()
+        escDown = false
+        let item = holdWorkItem
         holdWorkItem = nil
+        lock.unlock()
+        item?.cancel()
     }
 
-    private func reportUnavailable() {
+    private func reportUnavailable(generation: UInt64) {
         lock.lock()
+        guard tapGeneration == generation else {
+            lock.unlock()
+            return
+        }
         let shouldReport = !failureReported
         failureReported = true
         lock.unlock()
         guard shouldReport else { return }
         DispatchQueue.main.async { [weak self] in
-            self?.onTapUnavailable?()
+            guard let self, self.isCurrentGeneration(generation) else { return }
+            self.onTapUnavailable?()
         }
     }
 
-    private func resetFailure() {
+    private func resetFailure(generation: UInt64) {
         lock.lock()
-        failureReported = false
+        if tapGeneration == generation {
+            failureReported = false
+        }
         lock.unlock()
     }
 
@@ -767,8 +952,10 @@ public final class InputGuard {
         lock.lock()
         let primary = tap
         let gesture = gestureTap
+        let runLoop = tapRunLoop
         tap = nil
         gestureTap = nil
+        tapRunLoop = nil
         lock.unlock()
         if let primary {
             CGEvent.tapEnable(tap: primary, enable: false)
@@ -777,6 +964,10 @@ public final class InputGuard {
         if let gesture {
             CGEvent.tapEnable(tap: gesture, enable: false)
             CFMachPortInvalidate(gesture)
+        }
+        if let runLoop {
+            CFRunLoopStop(runLoop)
+            CFRunLoopWakeUp(runLoop)
         }
     }
 

@@ -72,23 +72,24 @@ extension AppDelegate {
     func updateStatusItem() {
         let apply = { [weak self] in
             guard let self else { return }
+            let brand = AuleumBrand.displayName
             var tooltip: String
             if self.authPending {
                 tooltip = self.authMethod == .password
-                    ? "Auleum：等待密码验证"
-                    : "Auleum：等待 Touch ID"
+                    ? "\(brand)：等待密码验证"
+                    : "\(brand)：等待 Touch ID"
             } else if self.veilOn && self.veilDegraded {
                 if let reason = self.lastVeilFailureReason {
-                    tooltip = "Auleum：幕帘已开启（保护降级：\(reason)）"
+                    tooltip = "\(brand)：已开启（保护降级：\(reason)）"
                 } else {
-                    tooltip = "Auleum：幕帘已开启（保护降级）"
+                    tooltip = "\(brand)：已开启（保护降级）"
                 }
             } else if self.veilOn {
-                tooltip = "Auleum：幕帘已开启"
+                tooltip = "\(brand)：已开启"
             } else if self.recorder.isRecording {
-                tooltip = "Auleum：正在录制"
+                tooltip = "\(brand)：正在录制"
             } else {
-                tooltip = "Auleum：待命"
+                tooltip = "\(brand)：待命"
             }
             if self.effectiveRemoteMode {
                 tooltip += " · 远程兼容"
@@ -264,9 +265,11 @@ extension AppDelegate {
         protectionMinutes: Int? = nil,
         scene: AuleumScene? = nil
     ) {
+        // 保持 nil 透传给 turnOn：turnOn 在已起幕时把非 nil 视为显式修改保护时长，
+        // 在待命起幕时会自动回退到 config.defaultProtectionMinutes。
         let response = turnOn(
             trigger: trigger,
-            protectionMinutes: protectionMinutes ?? config.defaultProtectionMinutes,
+            protectionMinutes: protectionMinutes,
             scene: scene
         )
         if !response.ok {
@@ -280,8 +283,9 @@ extension AppDelegate {
     }
 
     @objc func menuStopRecording() {
+        let brand = AuleumBrand.displayName
         guard recorder.isRecording else {
-            presentError("当前没有在录制", title: "Auleum")
+            presentError("当前没有在录制", title: brand)
             return
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -289,7 +293,7 @@ extension AppDelegate {
             let response = self.recordStop()
             if !response.ok {
                 DispatchQueue.main.async { [weak self] in
-                    self?.presentError(response.message, title: "Auleum")
+                    self?.presentError(response.message, title: brand)
                 }
             }
         }

@@ -14,7 +14,7 @@ extension SettingsWindowController {
             weight: .semibold
         )
         let actionDetail = AuleumTheme.label(
-            "打开后把 Auleum 拖入列表。重装后如存在旧项，先移除再拖入当前版本。",
+            "打开后把\(AuleumBrand.displayName)拖入列表。重装后如存在旧项，先移除再拖入当前版本。",
             size: 10.5,
             color: AuleumTheme.secondaryInk
         )

@@ -38,7 +38,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private let steps: [(title: String, subtitle: String)] = [
         (
             "幕帘挡人眼，不挡 Agent",
-            "同一块屏幕有两种现实：你看不到内容，通过 Auleum 访问的 Agent 仍能正常工作。"
+            "同一块屏幕有两种现实：你看不到内容，通过\(AuleumBrand.displayName)访问的 Agent 仍能正常工作。"
         ),
         (
             "起幕和撤幕都很直接",
@@ -58,7 +58,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        AuleumWindowChrome.apply(to: window, title: "欢迎使用 Auleum")
+        AuleumWindowChrome.apply(to: window, title: "欢迎使用\(AuleumBrand.displayName)")
         AuleumWindowChrome.centerOnActiveScreen(window)
         super.init(window: window)
         window.delegate = self
@@ -93,16 +93,17 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         root.subviews[0].translatesAutoresizingMaskIntoConstraints = false
 
         let brandIcon = AuleumBrandIconView(size: 40)
+        let brandName = AuleumBrand.displayName
         let brandTitle = AuleumTheme.label(
-            "AULEUM",
-            size: 13,
+            brandName,
+            size: 13.5,
             weight: .bold
         )
         brandTitle.attributedStringValue = NSAttributedString(
-            string: "AULEUM",
+            string: brandName,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .bold),
-                .kern: 1.5,
+                .font: NSFont.systemFont(ofSize: 13.5, weight: .bold),
+                .kern: 0.4,
                 .foregroundColor: AuleumTheme.ink,
             ]
         )

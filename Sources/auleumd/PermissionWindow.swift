@@ -43,7 +43,13 @@ final class PermissionGuideController {
     private let model = PermissionStatusModel()
     private var companion: PermissionCompanionWindowController?
     private var timer: Timer?
+    private var completionWorkItem: DispatchWorkItem?
     private var reportedGranted = false
+    private var isRefreshing = false
+
+    deinit {
+        stop()
+    }
 
     func present(openSettings: Bool, pane: PermissionPane? = nil) {
         showCompanion()
@@ -57,7 +63,9 @@ final class PermissionGuideController {
     func stop() {
         timer?.invalidate()
         timer = nil
-        companion?.window?.orderOut(nil)
+        completionWorkItem?.cancel()
+        completionWorkItem = nil
+        companion?.hide()
     }
 
     private func showCompanion() {
@@ -66,6 +74,9 @@ final class PermissionGuideController {
                 model: model,
                 onOpen: { [weak self] pane in
                     self?.open(pane)
+                },
+                onDismiss: { [weak self] in
+                    self?.stop()
                 }
             )
             model.onChange = { [weak self] in
@@ -97,18 +108,26 @@ final class PermissionGuideController {
     }
 
     private func refresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         model.refresh()
         companion?.render()
         if model.allGranted {
             guard !reportedGranted else { return }
             reportedGranted = true
             companion?.complete()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            completionWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
                 self?.stop()
                 self?.onAllGranted?()
             }
+            completionWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: item)
         } else {
             reportedGranted = false
+            completionWorkItem?.cancel()
+            completionWorkItem = nil
         }
     }
 }
@@ -116,12 +135,13 @@ final class PermissionGuideController {
 final class PermissionCompanionWindowController: NSWindowController, NSWindowDelegate {
     private let model: PermissionStatusModel
     private let onOpen: (PermissionPane) -> Void
+    private let onDismiss: () -> Void
     private let accessibilityRow: CompanionStatusRow
     private let screenRecordingRow: CompanionStatusRow
     private let dragView: AppBundleDragView
     private let instructionLabel = NSTextField(labelWithString: "")
     private let noteLabel = NSTextField(
-        labelWithString: "拖动后会自动检测；如果列表里已有旧版 Auleum，先移除旧项，再拖入当前版本。"
+        labelWithString: "拖动后会自动检测；如果列表里已有旧版\(AuleumBrand.displayName)，先移除旧项，再拖入当前版本。"
     )
     private let actionButton: AuleumButton
     private let successView: NSView
@@ -130,9 +150,14 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
     private var lastSettingsFrame: NSRect?
     private var hasPositioned = false
 
-    init(model: PermissionStatusModel, onOpen: @escaping (PermissionPane) -> Void) {
+    init(
+        model: PermissionStatusModel,
+        onOpen: @escaping (PermissionPane) -> Void,
+        onDismiss: @escaping () -> Void = {}
+    ) {
         self.model = model
         self.onOpen = onOpen
+        self.onDismiss = onDismiss
         let appURL = Self.appURL
         dragView = AppBundleDragView(appURL: appURL)
         accessibilityRow = CompanionStatusRow(
@@ -195,7 +220,7 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
             backing: .buffered,
             defer: false
         )
-        AuleumWindowChrome.apply(to: window, title: "Auleum 授权")
+        AuleumWindowChrome.apply(to: window, title: "\(AuleumBrand.displayName) 授权")
         window.level = .floating
         window.hidesOnDeactivate = false
         window.collectionBehavior = [
@@ -214,7 +239,12 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        stopPositioning()
+    }
+
     func show() {
+        completed = false
         if window?.isVisible != true {
             hasPositioned = false
             lastSettingsFrame = nil
@@ -224,13 +254,15 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
         startPositioning()
     }
 
+    func hide() {
+        stopPositioning()
+        window?.orderOut(nil)
+    }
+
     func complete() {
         guard !completed else { return }
         completed = true
         stopPositioning()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.window?.orderOut(nil)
-        }
     }
 
     func render() {
@@ -511,10 +543,12 @@ final class PermissionCompanionWindowController: NSWindowController, NSWindowDel
     @objc private func closeClicked() {
         stopPositioning()
         window?.orderOut(nil)
+        onDismiss()
     }
 
     func windowWillClose(_ notification: Notification) {
         stopPositioning()
+        onDismiss()
     }
 
     private static var appURL: URL {
@@ -594,6 +628,11 @@ private final class DashedBorderView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
     override func layout() {
         super.layout()
         border.frame = bounds
@@ -603,7 +642,14 @@ private final class DashedBorderView: NSView {
             cornerHeight: 15,
             transform: nil
         )
-        layer?.backgroundColor = AuleumTheme.field.cgColor
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = AuleumTheme.field.cgColor
+            border.strokeColor = AuleumTheme.accent.withAlphaComponent(0.34).cgColor
+        }
     }
 }
 

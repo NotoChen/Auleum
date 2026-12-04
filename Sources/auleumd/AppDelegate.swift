@@ -44,8 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var coverRecoveryItem: DispatchWorkItem?
     var coverRecoveryAttempts = 0
     var failureAuditTimes: [String: Date] = [:]
-    var globalHotkey: GlobalHotkey?
-    var sceneHotkeys: [AuleumScene: GlobalHotkey] = [:]
+    var hotkeyDispatcher: GlobalHotkeyDispatcher?
     let remoteRegistry = RemoteProcessRegistry()
     var remoteModeOverride: Bool?
     var effectiveRemoteMode = false
@@ -58,7 +57,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var sessionStartedAt: Date?
     var sessionAuthPrompts = 0
     var sessionAuthFailures = 0
-    var activeRecordingStartedAt: Date?
     var activeRecordingClient: String?
     /// 关闭开机自启后等待一次安全退出，让 launchd 卸载当前 job。
     var pendingManagedAgentTermination = false
@@ -81,8 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             NSSound.beep()
+            NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "Auleum 已经在运行"
+            alert.messageText = "\(AuleumBrand.displayName) 已经在运行"
             alert.informativeText = "菜单栏里已经有它的图标，但当前实例没有响应。可以先退出旧实例再打开。"
             alert.addButton(withTitle: "好")
             alert.runModal()
@@ -119,11 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputGuard.onTapUnavailable = { [weak self] in
             self?.handleHealthFailure("输入拦截 tap 已失效")
         }
-        inputGuard.remoteProcessLookup = { [weak self] pid in
-            self?.remoteRegistry.snapshot().isRemote(pid) ?? false
-        }
-        inputGuard.deniedProcessLookup = { [weak self] pid in
-            self?.remoteRegistry.snapshot().isDenied(pid) ?? false
+        inputGuard.processClassificationLookup = { [weak self] pid in
+            self?.remoteRegistry.classify(pid) ?? (false, false)
         }
         inputGuard.deviceInspector = HIDDeviceInspector()
         auth = AuthGate()
@@ -132,9 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recorder.onUnexpectedStop = { [weak self] message in
             guard let self else { return }
             self.audit.write("record_stream_stopped", ["error": message])
-            self.activeRecordingStartedAt = nil
             self.activeRecordingClient = nil
             self.updateStatusItem()
+            self.maybeInstallUpdateAfterIdle()
+            self.terminateForManagedAgentIfIdle()
         }
         sentinel = Sentinel()
         sentinel.preventsClamshellSleep = config.clamshellModeEnabled
@@ -150,15 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let version = Bundle.main.infoDictionary?[
             "CFBundleShortVersionString"
         ] as? String ?? "0.0.0"
-        let build = Bundle.main.infoDictionary?[
-            "CFBundleVersion"
-        ] as? String ?? "0"
-        updates = UpdateController(currentVersion: version, currentBuild: build)
+        updates = UpdateController(currentVersion: version)
         updates.isBusy = { [weak self] in
             guard let self else { return true }
             return self.state.isOn
                 || self.state.isAuthenticating
-                || self.recorder.isRecording
+                || self.recorder.isBusy
         }
         updates.isAutoCheckEnabled = { [weak self] in
             self?.config.automaticUpdateChecksEnabled ?? true
@@ -182,20 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshRemoteMode()
         setupSignalHandling()
         setupHealthWatchdog()
-        globalHotkey = GlobalHotkey(
-            keyCode: config.hotkeyKeyCode,
-            modifiers: CGEventFlags(rawValue: config.hotkeyModifiers)
-        )
-        globalHotkey?.onPressed = { [weak self] in self?.handleHotkey() }
-        globalHotkey?.onUnavailable = { [weak self] in
-            guard let self else { return }
-            self.audit.write("hotkey_unavailable", [:])
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state == .idle, self.globalHotkey?.isActive != true else { return }
-                self.startGlobalHotkeyIfPermitted()
-            }
-        }
-        configureSceneHotkeys()
+        setupHotkeyDispatcher()
         startGlobalHotkeyIfPermitted()
 
         server = ControlServer()
@@ -210,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { [weak self] in
                 self?.presentError(
                     "本地控制面启动失败，无法保证 auleumctl 的应急出口可用。\n\n\(error)",
-                    title: "Auleum 启动失败"
+                    title: "\(AuleumBrand.displayName) 启动失败"
                 )
                 NSApp.terminate(nil)
             }
@@ -331,10 +312,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shield?.lower()
         inputGuard?.stop()
         sentinel?.disable()
-        globalHotkey?.stop()
-        globalHotkey = nil
-        sceneHotkeys.values.forEach { $0.stop() }
-        sceneHotkeys.removeAll()
+        hotkeyDispatcher?.stop()
+        hotkeyDispatcher = nil
         server?.stop()
         singleInstance?.release()
         singleInstance = nil

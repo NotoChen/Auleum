@@ -32,7 +32,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let pageHost = NSView()
     let scrollView = NSScrollView()
     let footerNote = NSTextField(
-        labelWithString: "保存后立即生效，不需要重开 Auleum。"
+        labelWithString: "保存后立即生效，不需要重开\(AuleumBrand.displayName)。"
     )
     let cancelButton = AuleumButton(
         title: "取消",
@@ -184,7 +184,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        AuleumWindowChrome.apply(to: window, title: "Auleum 设置")
+        AuleumWindowChrome.apply(to: window, title: "\(AuleumBrand.displayName) 设置")
         window.minSize = NSSize(width: 820, height: 620)
         AuleumWindowChrome.centerOnActiveScreen(window)
         super.init(window: window)
@@ -352,13 +352,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         sidebar.state = .followsWindowActiveState
 
         let icon = AuleumBrandIconView(size: 38)
-        let name = NSTextField(labelWithString: "AULEUM")
-        name.font = .systemFont(ofSize: 13, weight: .bold)
+        let brandName = AuleumBrand.displayName
+        let name = NSTextField(labelWithString: brandName)
+        name.font = .systemFont(ofSize: 14, weight: .bold)
         name.attributedStringValue = NSAttributedString(
-            string: "AULEUM",
+            string: brandName,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .bold),
-                .kern: 1.4,
+                .font: NSFont.systemFont(ofSize: 14, weight: .bold),
+                .kern: 0.4,
                 .foregroundColor: AuleumTheme.ink,
             ]
         )
@@ -389,7 +390,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             navRows[page]?.toolTip = "\(page.title)（⌘\(index + 1)）"
         }
 
-        let version = NSTextField(labelWithString: "Auleum \(Self.version)")
+        let version = NSTextField(labelWithString: "\(AuleumBrand.displayName) \(Self.version)")
         version.font = .monospacedSystemFont(ofSize: 9.5, weight: .regular)
         version.textColor = AuleumTheme.tertiaryInk
         let footer = AuleumTheme.stack([sidebarPill, version], spacing: 10)

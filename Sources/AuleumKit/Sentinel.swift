@@ -22,6 +22,15 @@ public final class Sentinel {
 
     public init() {}
 
+    deinit {
+        disable()
+    }
+
+    public func refreshDisplays() {
+        guard active else { return }
+        updateClamshellAvailability()
+    }
+
     public func enable() {
         guard !active else { return }
         let reason = "Auleum: keep the session awake while the veil is up" as CFString
@@ -41,9 +50,13 @@ public final class Sentinel {
         displayAssertionActive = displayResult == kIOReturnSuccess
         systemAssertionActive = systemResult == kIOReturnSuccess
         active = displayAssertionActive || systemAssertionActive
-        lastError = active
-            ? nil
-            : "无法创建显示器或系统防休眠断言"
+        if !active {
+            lastError = "无法创建显示器或系统防休眠断言"
+        } else if !displayAssertionActive {
+            lastError = "无法创建显示器防休眠断言"
+        } else {
+            lastError = nil
+        }
         updateClamshellAvailability()
     }
 

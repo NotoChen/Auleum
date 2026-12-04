@@ -28,6 +28,10 @@ public final class HealthWatchdog {
 
     public init() {}
 
+    deinit {
+        stop()
+    }
+
     /// 单调时钟：NTP 校时或用户改系统时间不会让看门狗误判卡死。
     /// `systemUptime` 在睡眠期间不前进，也顺带避免把睡眠当成主线程停摆。
     private static func now() -> TimeInterval {
@@ -64,28 +68,46 @@ public final class HealthWatchdog {
 
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + interval, repeating: interval)
-        timer.setEventHandler { [weak self] in self?.tick() }
-        source = timer
-        timer.resume()
+        timer.setEventHandler { [weak self] in self?.tick(generation: startedGeneration) }
+        lock.lock()
+        let stillCurrent = running && generation == startedGeneration
+        if stillCurrent {
+            source = timer
+        }
+        lock.unlock()
+        if stillCurrent {
+            timer.resume()
+        } else {
+            timer.cancel()
+        }
     }
 
     public func stop() {
         lock.lock()
         running = false
         generation &+= 1
+        let stoppedGeneration = generation
+        let currentSource = source
+        source = nil
         lock.unlock()
 
-        source?.setEventHandler {}
-        source?.cancel()
-        source = nil
+        currentSource?.setEventHandler {}
+        currentSource?.cancel()
 
         if Thread.isMainThread {
             mainTimer?.invalidate()
             mainTimer = nil
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.mainTimer?.invalidate()
-                self?.mainTimer = nil
+                guard let self else { return }
+                // 若在 stop() 之后又执行了 start()，generation 已前进，绝不误杀新计时器。
+                self.lock.lock()
+                let shouldInvalidate = self.generation == stoppedGeneration
+                self.lock.unlock()
+                if shouldInvalidate {
+                    self.mainTimer?.invalidate()
+                    self.mainTimer = nil
+                }
             }
         }
     }
@@ -96,10 +118,10 @@ public final class HealthWatchdog {
         return running && self.generation == generation
     }
 
-    private func tick() {
+    private func tick(generation tickGeneration: UInt64) {
         let now = Self.now()
         lock.lock()
-        guard running else {
+        guard running, generation == tickGeneration else {
             lock.unlock()
             return
         }
@@ -114,12 +136,16 @@ public final class HealthWatchdog {
             return
         }
         let heartbeat = lastHeartbeat
+        let stalled = now - heartbeat > mainThreadTimeout
+        if !stalled {
+            stallReported = false
+        }
         lock.unlock()
 
-        if now - heartbeat > mainThreadTimeout {
+        if stalled {
             lock.lock()
-            let shouldReport = !stallReported
-            stallReported = true
+            let shouldReport = running && generation == tickGeneration && !stallReported
+            if shouldReport { stallReported = true }
             lock.unlock()
             if shouldReport {
                 onMainThreadStalled?()
@@ -129,19 +155,26 @@ public final class HealthWatchdog {
 
         guard let failure = check?() else {
             lock.lock()
-            let wasFailing = lastFailureReportedAt != nil
-            lastFailureReportedAt = nil
-            stallReported = false
+            let wasFailing = running && generation == tickGeneration && lastFailureReportedAt != nil
+            if running && generation == tickGeneration {
+                lastFailureReportedAt = nil
+                stallReported = false
+            }
             lock.unlock()
             if wasFailing {
                 DispatchQueue.main.async { [weak self] in
-                    self?.onHealthy?()
+                    guard let self, self.isRunning(generation: tickGeneration) else { return }
+                    self.onHealthy?()
                 }
             }
             return
         }
 
         lock.lock()
+        guard running, generation == tickGeneration else {
+            lock.unlock()
+            return
+        }
         let shouldReport = lastFailureReportedAt.map {
             now - $0 >= repeatInterval
         } ?? true
@@ -151,7 +184,8 @@ public final class HealthWatchdog {
         lock.unlock()
         if shouldReport {
             DispatchQueue.main.async { [weak self] in
-                self?.onFailure?(failure)
+                guard let self, self.isRunning(generation: tickGeneration) else { return }
+                self.onFailure?(failure)
             }
         }
     }

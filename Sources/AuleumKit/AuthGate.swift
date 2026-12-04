@@ -8,6 +8,10 @@ public final class AuthGate {
 
     public init() {}
 
+    deinit {
+        cancel()
+    }
+
     /// 生物识别硬件是否可用。不可用时普通出口必须保持幕帘，不能绕过 Touch ID；
     /// 应急撤幕由 `panic` 或结束进程负责。
     public func isAvailable() -> Bool {
@@ -42,6 +46,9 @@ public final class AuthGate {
         reason: String,
         completion: @escaping (Bool, Error?) -> Void
     ) {
+        if activeContext !== context {
+            activeContext?.invalidate()
+        }
         activeContext = context
         context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { [weak self] ok, error in
             DispatchQueue.main.async {
@@ -77,6 +84,9 @@ public final class AuthGate {
         reason: String,
         completion: @escaping (Bool, Error?) -> Void
     ) {
+        if activeContext !== context {
+            activeContext?.invalidate()
+        }
         activeContext = context
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] ok, error in
             DispatchQueue.main.async {

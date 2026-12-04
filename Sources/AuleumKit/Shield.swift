@@ -20,17 +20,25 @@ public final class Shield {
     }
     /// 输出层纯色。gamma 表没有空间信息，不能承载图片或文字。
     public var backgroundColor: AuleumColor = .black
-    private var cursorHiddenDisplayIDs: [CGDirectDisplayID] = []
+    private var cursorHidden = false
     private var cursorRevealedForAuth = false
     private let blackout = DisplayBlackout()
     private var refreshTimer: Timer?
     private var targetDisplayIDs: Set<CGDirectDisplayID> = []
     public var displayIDs: Set<CGDirectDisplayID> { targetDisplayIDs }
+    /// 当前实际处于遮挡中的显示器集合（认证态看黑窗，常规态看 gamma）。
+    public var coveredDisplayIDs: Set<CGDirectDisplayID> {
+        demotedForAuth ? Set(authWindows.keys) : blackout.blackedDisplayIDs
+    }
 
     private var demotedForAuth = false
     private var lastPartialFailureAt: TimeInterval?
 
     public init() {}
+
+    deinit {
+        lower()
+    }
 
     public static func supportsOutputBlackout(_ displayID: CGDirectDisplayID) -> Bool {
         DisplayBlackout.supportsBlackout(displayID)
@@ -103,10 +111,10 @@ public final class Shield {
         demotedForAuth = false
         cursorRevealedForAuth = false
         targetDisplayIDs.removeAll()
-        for displayID in cursorHiddenDisplayIDs {
-            CGDisplayShowCursor(displayID)
+        if cursorHidden {
+            CGDisplayShowCursor(kCGNullDirectDisplay)
+            cursorHidden = false
         }
-        cursorHiddenDisplayIDs.removeAll()
     }
 
     @discardableResult
@@ -116,17 +124,17 @@ public final class Shield {
             targetDisplayIDs.contains($0.displayID)
         }
         guard !screens.isEmpty else {
-            failClosed("认证前没有可用的输出层幕帘显示器")
+            reportUnavailable("认证前没有可用的输出层幕帘显示器")
             return false
         }
         demotedForAuth = true
-        // 先用黑窗盖住桌面，再恢复 gamma。反过来会先恢复 gamma、后建窗，
-        // 中间有几帧直接露出桌面。
+        // 先用遮挡窗盖住桌面并立刻刷新合成，再恢复 gamma，减少切层闪露。
         buildAuthWindows(
             for: screens,
             level: AuthWindowLevel.value,
             ignoresMouseEvents: false
         )
+        CATransaction.flush()
         blackout.restoreAll()
         return true
     }
@@ -134,13 +142,12 @@ public final class Shield {
     public func restoreLevel() {
         guard isUp, demotedForAuth else { return }
         let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
-        // 先涂回 gamma、再关认证黑窗：黑窗还盖着时恢复 gamma 不会闪，
-        // 反过来会先撤窗、后涂黑，露出桌面。
+        // 先涂回 gamma、再关认证黑窗：黑窗还盖着时恢复 gamma 不会闪。
+        // 若恢复失败，保留认证黑窗继续遮挡，交给上层降级并重试。
         guard blackout.apply(to: Array(expanded), color: backgroundColor),
               blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs) else {
-            demotedForAuth = false
             blackout.restoreAll()
-            failClosed("认证结束后无法恢复输出层黑幕")
+            reportUnavailable("认证结束后无法恢复输出层黑幕")
             return
         }
         demotedForAuth = false
@@ -150,28 +157,36 @@ public final class Shield {
     }
 
     /// gamma 会在唤醒/显示器重配后被系统重置，定时补涂。
-    /// 单个显示器失败时只上报并继续重试，不能把其他健康屏幕一起撤掉。
+    /// 单个或全部显示器失败时都保持其余健康屏幕的黑幕并持续重试，不主动撤幕。
     public func refreshBlackout() {
         guard isUp, !demotedForAuth else { return }
-        if blackout.refresh() { return }
-        if blackout.refresh() { return }
+        let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
+        let needsReapply = !blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs)
+        if !needsReapply, blackout.refresh() { return }
+        if !needsReapply, blackout.refresh() { return }
+        if needsReapply {
+            _ = blackout.apply(to: Array(expanded), color: backgroundColor)
+            if blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs), blackout.refresh() {
+                return
+            }
+        }
         let missing = targetDisplayIDs.subtracting(blackout.blackedDisplayIDs)
         if missing.isEmpty {
             // 目标屏都还在遮挡，只是某个镜像从属屏写不进去：保持幕帘。
             if shouldReportPartialFailure() {
-                lastError = "镜像显示器无法维持输出层黑幕"
-                onUnavailable?(lastError ?? "部分显示器无法维持输出层黑幕")
+                reportUnavailable("镜像显示器无法维持输出层黑幕")
             }
             return
         }
         if missing.count < targetDisplayIDs.count {
             if shouldReportPartialFailure() {
-                lastError = "显示器 \(missing.map(String.init).joined(separator: ",")) 无法维持输出层黑幕"
-                onUnavailable?(lastError ?? "部分显示器无法维持输出层黑幕")
+                reportUnavailable("显示器 \(missing.sorted().map(String.init).joined(separator: ",")) 无法维持输出层黑幕")
             }
             return
         }
-        failClosed("显示器无法维持输出层黑幕")
+        if shouldReportPartialFailure() {
+            reportUnavailable("显示器无法维持输出层黑幕")
+        }
     }
 
     private func shouldReportPartialFailure() -> Bool {
@@ -195,7 +210,7 @@ public final class Shield {
                 targetDisplayIDs.contains($0.displayID)
             }
             guard !targets.isEmpty else {
-                failClosed("认证期间输出层幕帘显示器已全部断开")
+                reportUnavailable("认证期间输出层幕帘显示器已全部断开")
                 return false
             }
             buildAuthWindows(
@@ -210,10 +225,16 @@ public final class Shield {
             return true
         }
         let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
-        guard blackout.apply(to: Array(expanded), color: backgroundColor),
-              blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs) else {
-            blackout.restoreAll()
-            failClosed("显示器角色变化后无法恢复输出层黑幕")
+        let applied = blackout.apply(to: Array(expanded), color: backgroundColor)
+        if !applied || !blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs) {
+            let missing = targetDisplayIDs.subtracting(blackout.blackedDisplayIDs)
+            // 保留已成功遮挡的健康屏幕，不整机撤黑，上报缺失屏给上层降级重试。
+            reportUnavailable(
+                missing.isEmpty
+                    ? "显示器变化后无法恢复输出层黑幕"
+                    : "显示器 \(missing.sorted().map(String.init).joined(separator: ",")) 不支持或无法恢复输出层黑幕"
+            )
+            applyCursorVisibility()
             return false
         }
         applyCursorVisibility()
@@ -226,11 +247,12 @@ public final class Shield {
         guard isUp else { return true }
         let screens = ScreenInventory.current()
         guard !screens.isEmpty else {
-            failClosed("所有显示器已断开")
+            reportUnavailable("所有显示器已断开")
             return false
         }
 
         let currentIDs = Set(screens.map(\.displayID))
+        targetDisplayIDs = currentIDs
         for displayID in authWindows.keys where !currentIDs.contains(displayID) {
             if let window = authWindows.removeValue(forKey: displayID) {
                 window.orderOut(nil)
@@ -239,18 +261,12 @@ public final class Shield {
         }
 
         if demotedForAuth {
-            let targets = screens.filter {
-                targetDisplayIDs.contains($0.displayID)
-            }
-            guard !targets.isEmpty else {
-                failClosed("输出层幕帘显示器已全部断开")
-                return false
-            }
-            for screen in targets {
+            for screen in screens {
                 if let window = authWindows[screen.displayID] {
                     if window.frame != screen.frame {
                         window.setFrame(screen.frame, display: true)
                     }
+                    window.backgroundColor = backgroundColor.nsColor
                     window.level = AuthWindowLevel.value
                     window.ignoresMouseEvents = false
                 } else {
@@ -262,14 +278,16 @@ public final class Shield {
                 }
             }
         } else {
-            let displayIDs = targetDisplayIDs.isEmpty
-                ? Set(screens.map(\.displayID))
-                : targetDisplayIDs
-            let expanded = Self.expandingHardwareMirrors(of: displayIDs)
-            if !blackout.apply(to: Array(expanded), color: backgroundColor)
-                || !blackout.blackedDisplayIDs.isSuperset(of: displayIDs) {
-                blackout.restoreAll()
-                failClosed("显示器变化后无法恢复输出层黑幕")
+            let expanded = Self.expandingHardwareMirrors(of: currentIDs)
+            let applied = blackout.apply(to: Array(expanded), color: backgroundColor)
+            if !applied || !blackout.blackedDisplayIDs.isSuperset(of: currentIDs) {
+                let missing = currentIDs.subtracting(blackout.blackedDisplayIDs)
+                reportUnavailable(
+                    missing.isEmpty
+                        ? "显示器变化后无法恢复输出层黑幕"
+                        : "显示器 \(missing.sorted().map(String.init).joined(separator: ",")) 无法恢复输出层黑幕"
+                )
+                applyCursorVisibility()
                 return false
             }
         }
@@ -281,7 +299,13 @@ public final class Shield {
     /// 幕帘升起期间切换背景色。直接重写 gamma，不清空原表，所以不会短暂露出桌面。
     public func setBackgroundColor(_ color: AuleumColor) {
         backgroundColor = color
-        guard isUp, !demotedForAuth else { return }
+        guard isUp else { return }
+        if demotedForAuth {
+            for window in authWindows.values {
+                window.backgroundColor = color.nsColor
+            }
+            return
+        }
         let displayIDs = targetDisplayIDs.isEmpty
             ? Set(ScreenInventory.current().map(\.displayID))
             : targetDisplayIDs
@@ -289,8 +313,7 @@ public final class Shield {
         guard !displayIDs.isEmpty,
               blackout.apply(to: Array(expanded), color: color),
               blackout.blackedDisplayIDs.isSuperset(of: displayIDs) else {
-            blackout.restoreAll()
-            failClosed("无法应用新的幕帘背景色")
+            reportUnavailable("无法应用新的幕帘背景色")
             return
         }
     }
@@ -299,10 +322,10 @@ public final class Shield {
     public func revealCursorForAuth() {
         guard isUp else { return }
         cursorRevealedForAuth = true
-        for displayID in cursorHiddenDisplayIDs {
-            CGDisplayShowCursor(displayID)
+        if cursorHidden {
+            CGDisplayShowCursor(kCGNullDirectDisplay)
+            cursorHidden = false
         }
-        cursorHiddenDisplayIDs.removeAll()
     }
 
     public func restoreCursorAfterAuth() {
@@ -313,17 +336,13 @@ public final class Shield {
     /// 设置里的「隐藏指针」变化后立即生效，不需要重新升幕帘。
     public func applyCursorVisibility() {
         guard isUp, !cursorRevealedForAuth else { return }
-        if hidesCursor, !remoteMode {
-            let visibleCursorIDs = Set(cursorHiddenDisplayIDs)
-            for screen in ScreenInventory.current() where !visibleCursorIDs.contains(screen.displayID) {
-                CGDisplayHideCursor(screen.displayID)
-                cursorHiddenDisplayIDs.append(screen.displayID)
-            }
-        } else {
-            for displayID in cursorHiddenDisplayIDs {
-                CGDisplayShowCursor(displayID)
-            }
-            cursorHiddenDisplayIDs.removeAll()
+        let shouldHide = hidesCursor && !remoteMode
+        if shouldHide, !cursorHidden {
+            CGDisplayHideCursor(kCGNullDirectDisplay)
+            cursorHidden = true
+        } else if !shouldHide, cursorHidden {
+            CGDisplayShowCursor(kCGNullDirectDisplay)
+            cursorHidden = false
         }
     }
 
@@ -350,9 +369,8 @@ public final class Shield {
         authWindows.removeAll()
     }
 
-    private func failClosed(_ message: String) {
+    private func reportUnavailable(_ message: String) {
         lastError = message
-        lower()
         onUnavailable?(message)
     }
 
@@ -366,13 +384,14 @@ public final class Shield {
         // 表现为"向已释放对象发消息"的崩溃（本次闪退的根因）。
         window.isReleasedWhenClosed = false
         window.level = level
-        window.backgroundColor = .black
+        window.backgroundColor = backgroundColor.nsColor
         window.isOpaque = true
         window.hasShadow = false
         window.ignoresMouseEvents = ignoresMouseEvents
         window.sharingType = .none
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         window.setFrame(screen.frame, display: true)
+        window.displayIfNeeded()
         window.orderFrontRegardless()
         return window
     }
@@ -391,5 +410,11 @@ public final class Shield {
     private func stopRefreshTimer() {
         refreshTimer?.invalidate()
         refreshTimer = nil
+    }
+}
+
+private extension AuleumColor {
+    var nsColor: NSColor {
+        NSColor(srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: 1)
     }
 }

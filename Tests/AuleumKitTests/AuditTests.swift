@@ -133,4 +133,47 @@ struct AuditTests {
         #expect(!text.contains("NaN"))
         #expect(!text.contains("Infinity"))
     }
+
+    @Test("Non-string hash field is rejected and session summary aggregates sessions")
+    func nonStringHashRejectedAndSummaryWorks() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("auleum-audit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let tamperedURL = dir.appendingPathComponent("tampered.log")
+        try Data("{\"event\":\"x\",\"hash\":123}\n".utf8).write(to: tamperedURL)
+        let tampered = AuditLog.verify(tamperedURL)
+        #expect(!tampered.ok)
+        #expect(tampered.brokenAtLine == 1)
+
+        let url = dir.appendingPathComponent("audit.log")
+        let log = AuditLog(url: url)
+        log.write("session_summary", [
+            "reason": "touchid",
+            "duration_seconds": 120.4,
+            "physical_blocked": 7,
+        ])
+        log.write("session_summary", [
+            "reason": "panic",
+            "duration_seconds": 30.0,
+            "physical_blocked": 2,
+        ])
+        log.flush()
+
+        #expect(AuditLog.verify(url).ok)
+        let summary = AuditLog.recentSessionSummary(url: url)
+        #expect(summary?.sessionCount == 2)
+        #expect(summary?.totalDurationSeconds == 150)
+        #expect(summary?.totalPhysicalBlocked == 9)
+        #expect(summary?.lastReason == "panic")
+
+        // 外部清空文件后继续写入应自动重置新链而不破坏校验。
+        try Data().write(to: url)
+        log.write("after_truncate", [:])
+        log.flush()
+        let afterTruncate = AuditLog.verify(url)
+        #expect(afterTruncate.ok)
+        #expect(afterTruncate.count == 1)
+    }
 }

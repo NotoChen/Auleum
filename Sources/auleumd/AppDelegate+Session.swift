@@ -134,7 +134,7 @@ extension AppDelegate {
             }
             // 走同一条回滚路径：清掉已写入的会话状态和快捷键重挂，
             // 否则失败的起幕会留下“半个会话”。
-            return rollback("事件拦截启动失败：请在「系统设置 → 隐私与安全性 → 辅助功能」里勾选 Auleum，然后重新开启幕帘")
+            return rollback("事件拦截启动失败：请在「系统设置 → 隐私与安全性 → 辅助功能」里勾选 \(AuleumBrand.displayName)，然后重新开启幕帘")
         }
         // 先启用拦截，再铺遮挡层：铺层期间物理输入也不能漏过去。
         // 如果铺层失败，rollback 会立即停掉 tap。
@@ -235,6 +235,7 @@ extension AppDelegate {
             endedAt: endedAt,
             duration: duration
         )
+        sessionStartedAt = nil
         sessionTrigger = .manual
         sessionScene = nil
         sessionProtectionMinutes = 0
@@ -249,12 +250,14 @@ extension AppDelegate {
                        duration: TimeInterval) {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let inputCounters = inputGuard.counters()
 
         var details: [String: Any] = [
             "reason": reason,
             "duration_seconds": (duration * 10).rounded() / 10,
             "auth_prompts": sessionAuthPrompts,
             "auth_failures": sessionAuthFailures,
+            "physical_blocked": inputCounters.physicalBlocked,
             "trigger": sessionTrigger.rawValue,
             "protection_minutes": sessionProtectionMinutes,
         ]
@@ -295,7 +298,8 @@ extension AppDelegate {
     /// 完成 Touch ID，只有密码兜底开启时才走系统密码，否则保持幕帘。
     func requestExit(trigger: ExitTrigger,
                      inputOrigin: InputOrigin? = nil) {
-        guard state == .active else { return }
+        // 锁屏/睡眠期间不拉起认证界面，避免在登录界面背后静默失败并消耗退出触发。
+        guard state == .active, !sessionInactive, !systemAsleep else { return }
 
         let remoteRequest = effectiveRemoteMode
             && (inputOrigin == .remoteProcess
@@ -304,7 +308,7 @@ extension AppDelegate {
         let systemContext = auth.makeSystemContext()
         let preferred = ExitAuthPolicy.preferredMethod(
             remoteRequest: remoteRequest,
-            physicalRequest: inputOrigin == .physical,
+            physicalRequest: inputOrigin?.isLocalPhysical == true,
             remoteMode: effectiveRemoteMode,
             passwordFallbackEnabled: config.allowPasswordFallback,
             biometricsAvailable: biometricsContext != nil,
@@ -473,6 +477,7 @@ extension AppDelegate {
         authMethod = .password
         inputGuard.setPasswordAuthenticationMode(true)
         shield.revealCursorForAuth()
+        updateStatusItem()
         sessionAuthPrompts += 1
         audit.write("auth_prompt", [
             "trigger": trigger.rawValue,
@@ -542,9 +547,9 @@ extension AppDelegate {
 
     func protectionExpired() {
         guard veilOn else { return }
-        guard state == .active else {
-            // 到期的瞬间可能正在验证。不能把事件丢掉，否则用户取消验证后
-            // 保护时长已经结束，却永远等不到下一次到期。验证期间每秒复查。
+        guard state == .active, !sessionInactive, !systemAsleep else {
+            // 到期的瞬间可能正在验证、锁屏或睡眠。不能把事件丢掉，否则用户解锁/取消验证后
+            // 保护时长已经结束，却永远等不到下一次到期。期间每秒复查。
             guard !protectionPrompted else { return }
             let item = DispatchWorkItem { [weak self] in
                 self?.protectionExpired()

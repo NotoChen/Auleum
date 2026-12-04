@@ -16,9 +16,14 @@ public enum Paths {
         }
         let preferred = supportDir.appendingPathComponent("control.sock")
         // AF_UNIX 的 sun_path 只有 104 字节；用户名很长或主目录在外置卷时，
-        // 默认路径会超长导致守护进程根本无法启动。此时回落到 /tmp 的短路径。
+        // 优先回落到当前用户独享（0700）的 NSTemporaryDirectory，避免多用户 /tmp 占位冲突。
         if preferred.path.utf8.count < 100 {
             return preferred
+        }
+        let userTemp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("auleum.sock")
+        if userTemp.path.utf8.count < 100 {
+            return userTemp
         }
         return URL(fileURLWithPath: "/tmp/auleum-\(getuid()).sock")
     }

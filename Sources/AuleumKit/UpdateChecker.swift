@@ -129,15 +129,21 @@ public enum UpdateChecker {
         string: "https://api.github.com/repos/\(repository)/releases/latest"
     )!
 
-    /// 请求 GitHub 最新 release 并和当前版本比较。网络请求走 ephemeral session，
-    /// 不读取用户浏览器的 Cookie 或网页缓存。
+    private static let cacheLock = NSLock()
+    private static var cachedETag: String?
+    private static var cachedReleaseData: Data?
+
+    /// 请求 GitHub 最新 release 并和当前版本比较。复用共享 ephemeral session，
+    /// 强制校检重定向域名，并用 ETag / 304 节省 GitHub 未认证限流额度。
     public static func check(
         currentVersion: String,
-        session: URLSession = makeSession()
+        session: URLSession? = nil
     ) async throws -> UpdateCheckResult {
         guard let current = UpdateVersion(currentVersion) else {
             throw UpdateError.invalidCurrentVersion(currentVersion)
         }
+        let activeSession = session ?? sharedSession
+        let useETagCache = session == nil
         var request = URLRequest(url: latestReleaseAPI)
         request.httpMethod = "GET"
         request.timeoutInterval = 20
@@ -146,18 +152,34 @@ public enum UpdateChecker {
             "Auleum/\(currentVersion)",
             forHTTPHeaderField: "User-Agent"
         )
+        if useETagCache {
+            if let etag = cacheLock.withLock({ cachedETag }) {
+                request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+            }
+        }
 
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await activeSession.data(for: request)
         } catch {
             throw UpdateError.downloadFailed(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw UpdateError.invalidResponse
         }
+        if http.statusCode == 304, useETagCache {
+            if let cached = cacheLock.withLock({ cachedReleaseData }) {
+                return try parseRelease(data: cached, currentVersion: current)
+            }
+        }
         guard http.statusCode == 200 else {
             throw UpdateError.httpStatus(http.statusCode)
+        }
+        if useETagCache, let etag = http.value(forHTTPHeaderField: "ETag") {
+            cacheLock.withLock {
+                cachedETag = etag
+                cachedReleaseData = data
+            }
         }
         return try parseRelease(data: data, currentVersion: current)
     }
@@ -196,9 +218,14 @@ public enum UpdateChecker {
                 || name.hasSuffix(".sha256sums")
                 || name.hasSuffix(".sha256sum")
         }
-        guard let checksum = checksumAssets.first(where: {
+        // 优先匹配 <asset>.sha256，其次汇总清单 (.sha256sums/.sha256sum)，避免误选无关的 .dmg.sha256。
+        let checksum = checksumAssets.first(where: {
             $0.name.caseInsensitiveCompare(asset.name + ".sha256") == .orderedSame
-        }) ?? checksumAssets.first else {
+        }) ?? checksumAssets.first(where: {
+            let lower = $0.name.lowercased()
+            return lower.hasSuffix(".sha256sums") || lower.hasSuffix(".sha256sum")
+        }) ?? checksumAssets.first
+        guard let checksum else {
             throw UpdateError.releaseMissingChecksum
         }
         guard ReleaseURLPolicy.isSafeFileName(checksum.name) else {
@@ -234,6 +261,11 @@ public enum UpdateChecker {
         return .upToDate(current: currentVersion, latest: version)
     }
 
+    /// 共享 ephemeral session：复用连接池避免长驻进程泄漏，并在每次 3xx 重定向时校验受信域名。
+    public static let sharedSession: URLSession = makeSession()
+
+    private static let redirectDelegate = TrustedRedirectDelegate()
+
     public static func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 20
@@ -241,7 +273,28 @@ public enum UpdateChecker {
         configuration.httpAdditionalHeaders = [
             "User-Agent": "Auleum/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")",
         ]
-        return URLSession(configuration: configuration)
+        return URLSession(
+            configuration: configuration,
+            delegate: redirectDelegate,
+            delegateQueue: nil
+        )
+    }
+}
+
+/// 拦截 HTTP 3xx 重定向，拒绝降级到 HTTP 或跳出受信 GitHub 域名。
+private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let url = request.url, ReleaseURLPolicy.isTrusted(url) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }
 

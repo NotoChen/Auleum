@@ -43,17 +43,6 @@ extension SettingsWindowController {
         return card
     }
 
-    func twoColumnRow(_ left: NSView, _ right: NSView) -> NSView {
-        let row = NSStackView(views: [left, right])
-        row.orientation = .horizontal
-        row.distribution = .fillEqually
-        row.spacing = 18
-        row.alignment = .top
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
-        return row
-    }
-
     func diagnosticRow(title: String, value: String) -> NSView {
         let valueLabel = NSTextField(labelWithString: value)
         return diagnosticRow(title: title, valueView: valueLabel)

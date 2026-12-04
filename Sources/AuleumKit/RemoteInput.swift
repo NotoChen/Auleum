@@ -153,28 +153,57 @@ public enum RemoteProcessPolicy {
         "karabiner_console_user_server",
     ]
 
+    private static let executableToolMap: [String: RemoteTool] = {
+        var map: [String: RemoteTool] = [:]
+        for rule in rules {
+            for name in rule.executableNames {
+                map[name] = rule.tool
+            }
+        }
+        return map
+    }()
+
     public static func tool(forExecutablePath path: String) -> RemoteTool? {
         let normalized = normalize(path)
         guard !normalized.isEmpty else { return nil }
-        let executable = executableName(path)
+        let executable = executableName(normalized)
+        return tool(normalizedPath: normalized, executable: executable)
+    }
+
+    public static func isDenied(_ executablePath: String) -> Bool {
+        let normalized = normalize(executablePath)
+        guard !normalized.isEmpty else { return false }
+        let executable = executableName(normalized)
+        return isDenied(normalizedPath: normalized, executable: executable)
+    }
+
+    static func classify(rawPath path: String) -> (tool: RemoteTool?, isDenied: Bool) {
+        let normalized = normalize(path)
+        guard !normalized.isEmpty else { return (nil, false) }
+        let executable = executableName(normalized)
+        if isDenied(normalizedPath: normalized, executable: executable) {
+            return (nil, true)
+        }
+        return (tool(normalizedPath: normalized, executable: executable), false)
+    }
+
+    private static func tool(normalizedPath normalized: String, executable: String) -> RemoteTool? {
+        if let matched = executableToolMap[executable] {
+            return matched
+        }
         for rule in rules {
             if rule.pathFragments.contains(where: { normalized.contains($0) }) {
-                return rule.tool
-            }
-            if rule.executableNames.contains(executable) {
                 return rule.tool
             }
         }
         return nil
     }
 
-    public static func isDenied(_ executablePath: String) -> Bool {
-        let normalized = normalize(executablePath)
-        guard !normalized.isEmpty else { return false }
-        if deniedPathFragments.contains(where: { normalized.contains($0) }) {
+    private static func isDenied(normalizedPath normalized: String, executable: String) -> Bool {
+        if deniedExecutableNames.contains(executable) {
             return true
         }
-        return deniedExecutableNames.contains(executableName(executablePath))
+        return deniedPathFragments.contains(where: { normalized.contains($0) })
     }
 
     private static func normalize(_ path: String) -> String {
@@ -182,8 +211,11 @@ public enum RemoteProcessPolicy {
         return (path as NSString).standardizingPath.lowercased()
     }
 
-    private static func executableName(_ path: String) -> String {
-        (path as NSString).lastPathComponent.lowercased()
+    private static func executableName(_ normalizedLowerPath: String) -> String {
+        if let slash = normalizedLowerPath.lastIndex(of: "/") {
+            return String(normalizedLowerPath[normalizedLowerPath.index(after: slash)...])
+        }
+        return normalizedLowerPath
     }
 }
 
@@ -231,7 +263,19 @@ public struct RemoteProcessSnapshot: Equatable, Sendable {
 /// 低频扫描进程表，给事件 tap 提供 O(1) 的来源判断。
 /// 3 秒一次足够覆盖远控工具的启动/退出，又不会明显占用 CPU。
 public final class RemoteProcessRegistry: @unchecked Sendable {
-    public var onChange: ((RemoteProcessSnapshot) -> Void)?
+    private var _onChange: ((RemoteProcessSnapshot) -> Void)?
+    public var onChange: ((RemoteProcessSnapshot) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onChange
+        }
+        set {
+            lock.lock()
+            _onChange = newValue
+            lock.unlock()
+        }
+    }
 
     private let queue = DispatchQueue(
         label: "io.github.notochen.auleum.remote-processes",
@@ -243,30 +287,49 @@ public final class RemoteProcessRegistry: @unchecked Sendable {
 
     public init() {}
 
+    deinit {
+        stop()
+    }
+
     public func start() {
-        guard timer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(
+        lock.lock()
+        guard timer == nil else {
+            lock.unlock()
+            return
+        }
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(
             deadline: .now(),
             repeating: 3,
             leeway: .milliseconds(500)
         )
-        timer.setEventHandler { [weak self] in
+        source.setEventHandler { [weak self] in
             self?.refresh()
         }
-        self.timer = timer
-        timer.resume()
+        timer = source
+        lock.unlock()
+        source.resume()
     }
 
     public func stop() {
-        timer?.cancel()
+        lock.lock()
+        let current = timer
         timer = nil
+        lock.unlock()
+        current?.cancel()
     }
 
     public func snapshot() -> RemoteProcessSnapshot {
         lock.lock()
         defer { lock.unlock() }
         return snapshotValue
+    }
+
+    public func classify(_ pid: Int32) -> (isRemote: Bool, isDenied: Bool) {
+        lock.lock()
+        let snap = snapshotValue
+        lock.unlock()
+        return (snap.remotePIDs.contains(pid), snap.deniedPIDs.contains(pid))
     }
 
     public func refreshNow() {
@@ -280,10 +343,11 @@ public final class RemoteProcessRegistry: @unchecked Sendable {
         lock.lock()
         let changed = next != snapshotValue
         snapshotValue = next
+        let handler = _onChange
         lock.unlock()
         guard changed else { return }
-        DispatchQueue.main.async { [weak self] in
-            self?.onChange?(next)
+        DispatchQueue.main.async {
+            handler?(next)
         }
     }
 
@@ -320,14 +384,13 @@ public final class RemoteProcessRegistry: @unchecked Sendable {
             }
             guard length > 0 else { continue }
             let path = String(
-                decoding: pathBuffer.prefix(while: { $0 != 0 }),
+                decoding: pathBuffer.prefix(Int(length)),
                 as: UTF8.self
             )
-            if RemoteProcessPolicy.isDenied(path) {
+            let classified = RemoteProcessPolicy.classify(rawPath: path)
+            if classified.isDenied {
                 deniedPIDs.insert(pid)
-                continue
-            }
-            if let tool = RemoteProcessPolicy.tool(forExecutablePath: path) {
+            } else if let tool = classified.tool {
                 remotePIDs.insert(pid)
                 tools.insert(tool)
             }

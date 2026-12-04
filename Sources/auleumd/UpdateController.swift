@@ -37,7 +37,6 @@ final class UpdateController: @unchecked Sendable {
     var isAutoInstallEnabled: () -> Bool = { true }
 
     let currentVersion: String
-    let currentBuild: String
     private(set) var state: UpdateState
 
     private var release: UpdateRelease?
@@ -56,9 +55,8 @@ final class UpdateController: @unchecked Sendable {
     private let checkInterval: TimeInterval = 6 * 60 * 60
     private let launchCheckDelay: TimeInterval = 8
 
-    init(currentVersion: String, currentBuild: String) {
+    init(currentVersion: String) {
         self.currentVersion = currentVersion
-        self.currentBuild = currentBuild
         state = UpdateState(currentVersion: currentVersion)
     }
 
@@ -72,7 +70,9 @@ final class UpdateController: @unchecked Sendable {
     func start() {
         guard !started else { return }
         started = true
-        UpdateInstaller.cleanupOldUpdates()
+        DispatchQueue.global(qos: .utility).async {
+            UpdateInstaller.cleanupOldUpdates()
+        }
         refreshSchedule()
     }
 
@@ -113,7 +113,9 @@ final class UpdateController: @unchecked Sendable {
     }
 
     func check(manual: Bool) {
-        guard !installerLaunched, state.phase != .installing else { return }
+        guard !installerLaunched,
+              state.phase != .installing,
+              downloadTask == nil else { return }
         guard checkTask == nil else {
             if manual {
                 state.message = "正在检查更新…"
@@ -123,11 +125,14 @@ final class UpdateController: @unchecked Sendable {
         }
         guard manual || isAutoCheckEnabled() else { return }
 
+        let hadReadyStaged = staged != nil && state.phase == .ready
         UserDefaults.standard.set(Date(), forKey: lastCheckKey)
-        state.phase = .checking
-        state.isManual = manual
-        state.message = manual ? "正在连接 GitHub…" : nil
-        publish()
+        if manual || !hadReadyStaged {
+            state.phase = .checking
+            state.isManual = manual
+            state.message = manual ? "正在连接 GitHub…" : nil
+            publish()
+        }
         onAudit?("update_check_started", ["manual": manual])
 
         checkTask = Task { [weak self] in
@@ -144,7 +149,9 @@ final class UpdateController: @unchecked Sendable {
             } catch {
                 guard !Task.isCancelled else { return }
                 DispatchQueue.main.async {
-                    self.finishFailure(error, manual: manual, phase: .idle)
+                    // 已有校验完成的暂存更新时，自动检查离线失败不要把 .ready 冲成 .idle。
+                    let fallbackPhase: UpdatePhase = (self.staged != nil) ? .ready : .idle
+                    self.finishFailure(error, manual: manual, phase: fallbackPhase)
                     self.checkTask = nil
                 }
             }
@@ -353,6 +360,14 @@ final class UpdateController: @unchecked Sendable {
         manual: Bool,
         phase: UpdatePhase
     ) {
+        if !manual, phase == .ready, staged != nil {
+            // 保留已就绪安装包状态，只写审计不覆盖用户可见的安装按钮。
+            onAudit?("update_failed", [
+                "error": error.localizedDescription,
+                "manual": manual,
+            ])
+            return
+        }
         state.phase = manual ? .failed : phase
         state.isManual = manual
         state.message = error.localizedDescription

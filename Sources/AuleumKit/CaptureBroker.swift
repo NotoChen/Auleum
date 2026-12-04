@@ -1,13 +1,40 @@
 import AppKit
 import CryptoKit
+import Darwin
 import Foundation
+import ImageIO
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 
-public struct CaptureResult {
+public struct CaptureResult: Sendable {
     public let url: URL
     public let width: Int
     public let height: Int
     public let sha256: String
+}
+
+/// 可采集窗口信息，供 `auleumctl windows` 与窗口/应用级截图使用。
+public struct CaptureWindowInfo: Codable, Equatable, Sendable {
+    public let windowID: UInt32
+    public let title: String
+    public let appName: String
+    public let bundleID: String
+    public let pid: Int32
+    public let width: Int
+    public let height: Int
+    public let onScreen: Bool
+
+    public init(windowID: UInt32, title: String, appName: String, bundleID: String,
+                pid: Int32, width: Int, height: Int, onScreen: Bool) {
+        self.windowID = windowID
+        self.title = title
+        self.appName = appName
+        self.bundleID = bundleID
+        self.pid = pid
+        self.width = width
+        self.height = height
+        self.onScreen = onScreen
+    }
 }
 
 public struct CaptureOptions {
@@ -79,20 +106,122 @@ public final class CaptureBroker {
     }
 
     /// 对每块屏各截一张：<base>-0.png、<base>-1.png …
+    /// 一次枚举 SCShareableContent 并并发截所有显示器，避免多屏串行超长等待。
     public func screenshotAllDisplays(to directory: URL, baseName: String, options: CaptureOptions = CaptureOptions()) throws -> [CaptureResult] {
         let screens = resolveOnMain { ScreenInventory.current() }
         guard !screens.isEmpty else { throw CaptureError.noDisplay }
-        var results: [CaptureResult] = []
-        for (index, screen) in screens.enumerated() {
-            let url = directory.appendingPathComponent("\(baseName)-\(index).png")
-            results.append(try screenshot(to: url, screen: screen, options: options))
+        return try sync {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            try Task.checkCancellation()
+            return try await withThrowingTaskGroup(of: (Int, CaptureResult).self) { group in
+                for (index, screen) in screens.enumerated() {
+                    let url = directory.appendingPathComponent("\(baseName)-\(index).png")
+                    group.addTask {
+                        let result = try await self.capture(
+                            to: url,
+                            screen: screen,
+                            options: options,
+                            content: content
+                        )
+                        return (index, result)
+                    }
+                }
+                var ordered = [(Int, CaptureResult)]()
+                for try await item in group {
+                    ordered.append(item)
+                }
+                return ordered.sorted { $0.0 < $1.0 }.map(\.1)
+            }
         }
-        return results
+    }
+
+    /// 枚举当前可采集的普通应用窗口（排除本进程窗口），供 Agent 定位 `--window` / `--app`。
+    public func listWindows() throws -> [CaptureWindowInfo] {
+        try sync {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            try Task.checkCancellation()
+            let selfPID = getpid()
+            return content.windows.compactMap { window in
+                guard window.windowLayer == 0,
+                      window.frame.width >= 20,
+                      window.frame.height >= 20,
+                      let app = window.owningApplication,
+                      app.processID != selfPID else {
+                    return nil
+                }
+                return CaptureWindowInfo(
+                    windowID: window.windowID,
+                    title: window.title ?? "",
+                    appName: app.applicationName,
+                    bundleID: app.bundleIdentifier,
+                    pid: app.processID,
+                    width: Int(window.frame.width.rounded()),
+                    height: Int(window.frame.height.rounded()),
+                    onScreen: window.isOnScreen
+                )
+            }
+        }
+    }
+
+    /// 按 CGWindowID 单独截取一个窗口（desktopIndependentWindow），幕帘开启时同样拿到真实内容。
+    public func screenshotWindow(to outURL: URL, windowID: UInt32,
+                                 options: CaptureOptions = CaptureOptions()) throws -> CaptureResult {
+        try sync {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            try Task.checkCancellation()
+            let selfPID = getpid()
+            guard let window = content.windows.first(where: {
+                $0.windowID == windowID && $0.owningApplication?.processID != selfPID
+            }) else {
+                throw CaptureError.underlying("未找到窗口 ID \(windowID)")
+            }
+            return try await self.captureWindow(window, to: outURL, options: options)
+        }
+    }
+
+    /// 按应用名或 bundle identifier 匹配其主窗口并截图（优先面积最大的可见普通窗口）。
+    public func screenshotApp(to outURL: URL, query: String,
+                              options: CaptureOptions = CaptureOptions()) throws -> CaptureResult {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else {
+            throw CaptureError.underlying("--app 不能为空")
+        }
+        return try sync {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            try Task.checkCancellation()
+            let selfPID = getpid()
+            let candidates = content.windows.filter { window in
+                guard window.windowLayer == 0,
+                      window.frame.width >= 20,
+                      window.frame.height >= 20,
+                      let app = window.owningApplication,
+                      app.processID != selfPID else {
+                    return false
+                }
+                let name = app.applicationName.lowercased()
+                let bundle = app.bundleIdentifier.lowercased()
+                return name == needle || bundle == needle || name.contains(needle) || bundle.contains(needle)
+            }
+            guard let target = candidates.max(by: { lhs, rhs in
+                if lhs.isOnScreen != rhs.isOnScreen { return !lhs.isOnScreen && rhs.isOnScreen }
+                return (lhs.frame.width * lhs.frame.height) < (rhs.frame.width * rhs.frame.height)
+            }) else {
+                throw CaptureError.underlying("未找到匹配「\(query)」的可见窗口")
+            }
+            return try await self.captureWindow(target, to: outURL, options: options)
+        }
     }
 
     private func makeFilter(screen: ScreenSnapshot,
-                            options: CaptureOptions) async throws -> (SCContentFilter, SCStreamConfiguration) {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                            options: CaptureOptions,
+                            content providedContent: SCShareableContent? = nil) async throws -> (SCContentFilter, SCStreamConfiguration) {
+        let content: SCShareableContent
+        if let providedContent {
+            content = providedContent
+        } else {
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
+        try Task.checkCancellation()
         guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else {
             throw CaptureError.noDisplay
         }
@@ -168,24 +297,95 @@ public final class CaptureBroker {
                                 options: CaptureOptions) throws {
         try sync {
             let (filter, cfg) = try await self.makeFilter(screen: screen, options: options)
+            // 超时取消后绝不再启动后台孤儿录屏。
+            try Task.checkCancellation()
             try recorder.start(filter: filter, configuration: cfg, to: url, bitrate: options.bitrate)
         }
     }
 
     private func capture(to outURL: URL, screen: ScreenSnapshot,
-                         options: CaptureOptions) async throws -> CaptureResult {
-        let (filter, cfg) = try await makeFilter(screen: screen, options: options)
+                         options: CaptureOptions,
+                         content: SCShareableContent? = nil) async throws -> CaptureResult {
+        let (filter, cfg) = try await makeFilter(screen: screen, options: options, content: content)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        let rep = NSBitmapImageRep(cgImage: image)
-        guard let data = rep.representation(using: .png, properties: [:]) else { throw CaptureError.encodeFailed }
-        try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: outURL)
-        try? FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: outURL.path
-        )
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        try Task.checkCancellation()
+        return try Self.writePNG(image, to: outURL)
+    }
+
+    private func captureWindow(_ window: SCWindow, to outURL: URL,
+                               options: CaptureOptions) async throws -> CaptureResult {
+        let scale: CGFloat = resolveOnMain {
+            NSScreen.screens.first(where: { $0.frame.intersects(window.frame) })?.backingScaleFactor
+                ?? NSScreen.main?.backingScaleFactor
+                ?? 2.0
+        }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let cfg = SCStreamConfiguration()
+        cfg.showsCursor = options.cursor
+        cfg.width = try Self.pixelDimension(max(1, window.frame.width), scale: max(1, scale))
+        cfg.height = try Self.pixelDimension(max(1, window.frame.height), scale: max(1, scale))
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        try Task.checkCancellation()
+        return try Self.writePNG(image, to: outURL)
+    }
+
+    /// 直接走 CGImageDestination 编 PNG 并以 0600 临时文件原子替换，
+    /// 省掉一次 NSBitmapImageRep 像素拷贝，同时消除 0644 → 0600 的隐私权限窗口。
+    private static func writePNG(_ image: CGImage, to outURL: URL) throws -> CaptureResult {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            throw CaptureError.encodeFailed
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            throw CaptureError.encodeFailed
+        }
+        let pngData = data as Data
+        try writePrivateFileAtomically(pngData, to: outURL)
+        let digest = SHA256.hash(data: pngData).map { String(format: "%02x", $0) }.joined()
         return CaptureResult(url: outURL, width: image.width, height: image.height, sha256: digest)
+    }
+
+    static func writePrivateFileAtomically(_ data: Data, to outURL: URL) throws {
+        let dir = outURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tempURL = dir.appendingPathComponent(".auleum-tmp-\(UUID().uuidString)")
+        let fd = open(tempURL.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw CaptureError.underlying("无法创建临时文件：\(String(cString: strerror(errno)))")
+        }
+        var closed = false
+        defer {
+            if !closed { close(fd) }
+        }
+        do {
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                while offset < raw.count {
+                    let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                    if written < 0 {
+                        if errno == EINTR { continue }
+                        throw CaptureError.underlying("写入失败：\(String(cString: strerror(errno)))")
+                    }
+                    offset += written
+                }
+            }
+            _ = fchmod(fd, 0o600)
+            close(fd)
+            closed = true
+            guard rename(tempURL.path, outURL.path) == 0 else {
+                throw CaptureError.underlying("移动文件失败：\(String(cString: strerror(errno)))")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw error
+        }
     }
 
     /// 读取 NSScreen 几何必须在主线程；这里只从调用线程同步一次，

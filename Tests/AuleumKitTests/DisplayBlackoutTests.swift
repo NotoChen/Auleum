@@ -77,8 +77,22 @@ struct DisplayBlackoutTests {
         blackout.restoreAll()
         #expect(blackout.blackedDisplayIDs.isEmpty)
         #expect(gamma.blacked.isEmpty)
+        #expect(gamma.restoreAllCalls == 1)
         #expect(gamma.tables[2] == table(0.5))
         #expect(gamma.tables[3] == table(0.6))
+    }
+
+    @Test("Failed refresh removes display from blackedDisplayIDs so Shield detects it")
+    func failedRefreshRemovesDisplay() {
+        let gamma = FakeGamma(tables: [1: table(0.4), 2: table(0.5)])
+        let blackout = DisplayBlackout(gamma: gamma)
+        #expect(blackout.apply(to: [1, 2]))
+        #expect(blackout.blackedDisplayIDs == [1, 2])
+
+        gamma.blacked.remove(2)
+        gamma.setUniformFailures = [2]
+        #expect(!blackout.refresh())
+        #expect(blackout.blackedDisplayIDs == [1])
     }
 
     @Test("A display whose gamma cannot be changed is not marked black")

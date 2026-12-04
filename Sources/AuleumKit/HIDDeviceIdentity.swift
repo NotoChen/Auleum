@@ -41,14 +41,18 @@ public struct HIDDeviceIdentity: Equatable, Sendable {
             || transportText.contains("bluetooth")
             || transportText.contains("built-in")
             || transportText.contains("internal")
-        let isVirtual = transportText.contains("virtual")
-            || productText.contains("virtual")
-            || manufacturerText.contains("virtual")
-            || (productText.hasPrefix("v-") && !looksPhysical)
+            || transportText == "spi"
+            || transportText == "fifo"
+            || transportText == "i2c"
         let isDenied = productText.contains("karabiner")
             || manufacturerText.contains("karabiner")
             || manufacturerText.contains("pqrs")
             || productText.contains("driverkit virtualhid")
+        let isVirtual = isDenied
+            || transportText.contains("virtual")
+            || productText.contains("virtual")
+            || manufacturerText.contains("virtual")
+            || (productText.hasPrefix("v-") && !looksPhysical)
         return HIDDeviceIdentity(
             senderID: senderID,
             transport: transport,
@@ -95,8 +99,9 @@ public final class HIDDeviceInspector: @unchecked Sendable {
     /// IORegistry 查不到时的负缓存。鼠标以 120–1000Hz 移动时，每次 miss
     /// 都做同步 IOKit IPC 会拖慢主线程上的事件 tap，反而更容易被系统禁用。
     private var misses: [UInt64: TimeInterval] = [:]
-    private var lastCacheReset = Date()
+    private var lastCacheReset = ProcessInfo.processInfo.systemUptime
     private static let missTTL: TimeInterval = 5
+    private static let cacheTTL: TimeInterval = 60
 
     public init() {}
 
@@ -112,14 +117,20 @@ public final class HIDDeviceInspector: @unchecked Sendable {
         }
         let senderID = symbols.getSenderID(eventRef)
         guard senderID != 0 else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
 
         lock.lock()
+        if now - lastCacheReset > Self.cacheTTL {
+            cache.removeAll(keepingCapacity: true)
+            misses.removeAll(keepingCapacity: true)
+            lastCacheReset = now
+        }
         if let cached = cache[senderID] {
             lock.unlock()
             return cached
         }
         if let missedAt = misses[senderID],
-           Date().timeIntervalSince1970 - missedAt < Self.missTTL {
+           now - missedAt < Self.missTTL {
             lock.unlock()
             return nil
         }
@@ -127,7 +138,7 @@ public final class HIDDeviceInspector: @unchecked Sendable {
 
         guard let properties = registryProperties(senderID: senderID) else {
             lock.lock()
-            misses[senderID] = Date().timeIntervalSince1970
+            misses[senderID] = now
             if misses.count > 128 {
                 misses.removeAll(keepingCapacity: true)
             }
@@ -142,11 +153,6 @@ public final class HIDDeviceInspector: @unchecked Sendable {
         )
 
         lock.lock()
-        if Date().timeIntervalSince(lastCacheReset) > 60 {
-            cache.removeAll(keepingCapacity: true)
-            misses.removeAll(keepingCapacity: true)
-            lastCacheReset = Date()
-        }
         if cache.count >= 128 {
             cache.removeAll(keepingCapacity: true)
         }
@@ -165,12 +171,18 @@ public final class HIDDeviceInspector: @unchecked Sendable {
             matching
         )
         guard entry != 0 else { return nil }
-        // 虚拟设备的标识有时挂在父节点（HID 接口的父设备）上，只查直接
-        // 节点会漏判；最多向上追溯 4 层。
+        // 虚拟设备的 Transport / Product / Manufacturer 可能分散在子节点和父节点上：
+        // 向上合并补齐缺失字段，直到三项都拿到或达到 4 层上限，避免子节点只有一项时早退漏判。
+        var transport = ""
+        var product = ""
+        var manufacturer = ""
         for _ in 0..<4 {
-            if let properties = readProperties(of: entry) {
-                IOObjectRelease(entry)
-                return properties
+            let current = readProperties(of: entry)
+            if transport.isEmpty { transport = current.transport }
+            if product.isEmpty { product = current.product }
+            if manufacturer.isEmpty { manufacturer = current.manufacturer }
+            if !transport.isEmpty && !product.isEmpty && !manufacturer.isEmpty {
+                break
             }
             var parent: io_registry_entry_t = 0
             let result = IORegistryEntryGetParentEntry(
@@ -180,17 +192,23 @@ public final class HIDDeviceInspector: @unchecked Sendable {
             )
             IOObjectRelease(entry)
             guard result == KERN_SUCCESS, parent != 0 else {
-                return nil
+                entry = 0
+                break
             }
             entry = parent
         }
-        IOObjectRelease(entry)
-        return nil
+        if entry != 0 {
+            IOObjectRelease(entry)
+        }
+        guard !transport.isEmpty || !product.isEmpty || !manufacturer.isEmpty else {
+            return nil
+        }
+        return (transport, product, manufacturer)
     }
 
     private func readProperties(
         of entry: io_registry_entry_t
-    ) -> (transport: String, product: String, manufacturer: String)? {
+    ) -> (transport: String, product: String, manufacturer: String) {
         func stringProperty(_ key: String) -> String {
             guard let value = IORegistryEntryCreateCFProperty(
                 entry,
@@ -206,11 +224,6 @@ public final class HIDDeviceInspector: @unchecked Sendable {
         let transport = stringProperty("Transport")
         let product = stringProperty("Product")
         let manufacturer = stringProperty("Manufacturer")
-        guard !transport.isEmpty
-                || !product.isEmpty
-                || !manufacturer.isEmpty else {
-            return nil
-        }
         return (transport, product, manufacturer)
     }
 

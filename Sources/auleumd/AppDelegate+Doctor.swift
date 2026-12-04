@@ -31,8 +31,7 @@ extension AppDelegate {
         let settings = onMain {
             (
                 config: self.config,
-                hotkeyActive: self.globalHotkey?.isActive == true,
-                sceneHotkeys: self.sceneHotkeys.mapValues(\.isActive),
+                hotkeyActive: self.hotkeyDispatcher?.isActive == true,
                 clamshellStatus: self.sentinel.clamshellStatus,
                 hasExternalDisplay: self.sentinel.hasExternalDisplay,
                 remoteMode: self.effectiveRemoteMode,
@@ -80,7 +79,7 @@ extension AppDelegate {
         let expectedSceneHotkeys = AuleumScene.allCases.filter {
             config.sceneHotkey(for: $0).isValid
         }.count
-        let activeSceneHotkeys = settings.sceneHotkeys.values.filter { $0 }.count
+        let activeSceneHotkeys = hotkeyOK ? expectedSceneHotkeys : 0
         let sceneHotkeysOK = activeSceneHotkeys == expectedSceneHotkeys
         let touchIDOK = auth.isAvailable()
         let passwordAuthOK = auth.canUseSystemAuthentication()

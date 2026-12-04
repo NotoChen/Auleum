@@ -207,9 +207,11 @@ public final class GlobalHotkey {
 
     private let keyCode: Int64
     private let modifiers: CGEventFlags
+    private let lock = NSLock()
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var failureReported = false
+    private var reenableBreaker = ReenableCircuitBreaker()
 
     public init(keyCode: Int64 = HotkeyPolicy.keyCode,
                 modifiers: CGEventFlags = HotkeyPolicy.modifiers) {
@@ -218,8 +220,11 @@ public final class GlobalHotkey {
     }
 
     public var isActive: Bool {
-        guard let tap else { return false }
-        return CGEvent.tapIsEnabled(tap: tap)
+        lock.lock()
+        let currentTap = tap
+        lock.unlock()
+        guard let currentTap else { return false }
+        return CGEvent.tapIsEnabled(tap: currentTap)
     }
 
     @discardableResult
@@ -245,9 +250,13 @@ public final class GlobalHotkey {
             return false
         }
 
+        lock.lock()
         self.tap = tap
         runLoopSource = source
         failureReported = false
+        reenableBreaker = ReenableCircuitBreaker()
+        lock.unlock()
+
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         guard CGEvent.tapIsEnabled(tap: tap) else {
@@ -258,23 +267,36 @@ public final class GlobalHotkey {
     }
 
     public func stop() {
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes) }
-        if let tap { CFMachPortInvalidate(tap) }
+        lock.lock()
+        let currentTap = tap
+        let currentSource = runLoopSource
         tap = nil
         runLoopSource = nil
+        failureReported = false
+        reenableBreaker = ReenableCircuitBreaker()
+        lock.unlock()
+
+        if let currentTap { CGEvent.tapEnable(tap: currentTap, enable: false) }
+        if let currentSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), currentSource, .commonModes) }
+        if let currentTap { CFMachPortInvalidate(currentTap) }
     }
 
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap {
-                CGEvent.tapEnable(tap: tap, enable: true)
-                if !CGEvent.tapIsEnabled(tap: tap) {
-                    reportUnavailable()
-                } else {
+            lock.lock()
+            let currentTap = tap
+            let tripped = reenableBreaker.isTripped || reenableBreaker.recordAttempt()
+            lock.unlock()
+            if !tripped, let currentTap {
+                CGEvent.tapEnable(tap: currentTap, enable: true)
+                if CGEvent.tapIsEnabled(tap: currentTap) {
+                    lock.lock()
                     failureReported = false
+                    lock.unlock()
+                    return nil
                 }
             }
+            reportUnavailable()
             return nil
         }
 
@@ -311,12 +333,203 @@ public final class GlobalHotkey {
     }
 
     private func reportUnavailable() {
-        guard !failureReported else { return }
+        lock.lock()
+        let shouldReport = !failureReported
         failureReported = true
+        lock.unlock()
+        guard shouldReport else { return }
         DispatchQueue.main.async { [weak self] in
             self?.onUnavailable?()
         }
     }
 
-    deinit { stop() }
+    deinit {
+        lock.lock()
+        let currentTap = tap
+        tap = nil
+        runLoopSource = nil
+        lock.unlock()
+        if let currentTap {
+            CGEvent.tapEnable(tap: currentTap, enable: false)
+            CFMachPortInvalidate(currentTap)
+        }
+    }
+}
+
+/// 单事件 tap 多绑定全局快捷键分发器：将主快捷键与所有场景快捷键合并进
+/// 同一个 `.cgSessionEventTap`，把待机态全系统按键 IPC 减少 5 倍。
+public final class GlobalHotkeyDispatcher {
+    public struct Entry {
+        public let id: String
+        public let keyCode: Int64
+        public let modifiers: CGEventFlags
+
+        public init(id: String, keyCode: Int64, modifiers: CGEventFlags) {
+            self.id = id
+            self.keyCode = keyCode
+            self.modifiers = modifiers.intersection(HotkeyPolicy.relevantModifiers)
+        }
+    }
+
+    public var onTriggered: ((String) -> Void)?
+    public var onUnavailable: (() -> Void)?
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+    private var tap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private var failureReported = false
+    private var reenableBreaker = ReenableCircuitBreaker()
+
+    public init() {}
+
+    public var isActive: Bool {
+        lock.lock()
+        let currentTap = tap
+        lock.unlock()
+        guard let currentTap else { return false }
+        return CGEvent.tapIsEnabled(tap: currentTap)
+    }
+
+    public func setEntries(_ entries: [Entry]) {
+        lock.lock()
+        self.entries = entries
+        lock.unlock()
+    }
+
+    @discardableResult
+    public func start() -> Bool {
+        if isActive { return true }
+        stop()
+        let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
+            | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, refcon in
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let dispatcher = Unmanaged<GlobalHotkeyDispatcher>.fromOpaque(refcon).takeUnretainedValue()
+                return dispatcher.handle(type: type, event: event)
+            },
+            userInfo: userInfo
+        ) else { return false }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return false
+        }
+
+        lock.lock()
+        self.tap = tap
+        runLoopSource = source
+        failureReported = false
+        reenableBreaker = ReenableCircuitBreaker()
+        lock.unlock()
+
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        guard CGEvent.tapIsEnabled(tap: tap) else {
+            stop()
+            return false
+        }
+        return true
+    }
+
+    public func stop() {
+        lock.lock()
+        let currentTap = tap
+        let currentSource = runLoopSource
+        tap = nil
+        runLoopSource = nil
+        failureReported = false
+        reenableBreaker = ReenableCircuitBreaker()
+        lock.unlock()
+
+        if let currentTap { CGEvent.tapEnable(tap: currentTap, enable: false) }
+        if let currentSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), currentSource, .commonModes) }
+        if let currentTap { CFMachPortInvalidate(currentTap) }
+    }
+
+    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            lock.lock()
+            let currentTap = tap
+            let tripped = reenableBreaker.isTripped || reenableBreaker.recordAttempt()
+            lock.unlock()
+            if !tripped, let currentTap {
+                CGEvent.tapEnable(tap: currentTap, enable: true)
+                if CGEvent.tapIsEnabled(tap: currentTap) {
+                    lock.lock()
+                    failureReported = false
+                    lock.unlock()
+                    return nil
+                }
+            }
+            reportUnavailable()
+            return nil
+        }
+
+        guard type == .keyDown || type == .keyUp else {
+            return Unmanaged.passUnretained(event)
+        }
+        let sourcePID = Int32(event.getIntegerValueField(.eventSourceUnixProcessID))
+        let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
+        let sourceUserData = event.getIntegerValueField(.eventSourceUserData)
+        guard sourceUserData == 0 else {
+            return Unmanaged.passUnretained(event)
+        }
+        let key = event.getIntegerValueField(.keyboardEventKeycode)
+        let flags = event.flags
+
+        lock.lock()
+        let snapshot = entries
+        lock.unlock()
+
+        guard let matched = snapshot.first(where: { entry in
+            HotkeyPolicy.matches(
+                eventKeyCode: key,
+                flags: flags,
+                sourcePID: sourcePID,
+                sourceStateID: sourceStateID,
+                expectedKeyCode: entry.keyCode,
+                expectedModifiers: entry.modifiers
+            )
+        }) else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        if type == .keyDown, !isRepeat {
+            let triggeredID = matched.id
+            DispatchQueue.main.async { [weak self] in
+                self?.onTriggered?(triggeredID)
+            }
+        }
+        return nil
+    }
+
+    private func reportUnavailable() {
+        lock.lock()
+        let shouldReport = !failureReported
+        failureReported = true
+        lock.unlock()
+        guard shouldReport else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onUnavailable?()
+        }
+    }
+
+    deinit {
+        lock.lock()
+        let currentTap = tap
+        tap = nil
+        runLoopSource = nil
+        lock.unlock()
+        if let currentTap {
+            CGEvent.tapEnable(tap: currentTap, enable: false)
+            CFMachPortInvalidate(currentTap)
+        }
+    }
 }

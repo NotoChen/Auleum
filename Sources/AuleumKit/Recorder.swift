@@ -69,6 +69,13 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         return state == .recording
     }
 
+    /// 包含 starting / recording / stopping，避免在 MP4 封尾阶段误判空闲而终止守护进程。
+    public var isBusy: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return state != .idle
+    }
+
     public var outputURL: URL? {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -316,9 +323,14 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     /// 2 秒分片保证已写入的内容在进程退出后仍可播放。
     public func abandon() {
         stateLock.lock()
-        // stop() 已经接管收尾时不要再并发 finishWriting；两处同时收尾
-        // 同一个 writer 的行为没有定义。
-        guard state == .recording || state == .starting else {
+        // stop() 已经接管收尾时不要再并发 finishWriting；starting 阶段只置失败标记，
+        // 交由 start() 的 abortStart 统一清理，避免两边竞态操作同一 writer/文件。
+        if state == .starting {
+            startupFailure = "录制已中止"
+            stateLock.unlock()
+            return
+        }
+        guard state == .recording else {
             stateLock.unlock()
             return
         }
@@ -334,14 +346,19 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         if let stream {
             stream.stopCapture { _ in }
         }
-        input?.markAsFinished()
-        if frames > 0 {
-            writer?.finishWriting {}
-        } else {
-            writer?.cancelWriting()
-            if let outputURL {
-                try? FileManager.default.removeItem(at: outputURL)
+        if let writer, writer.status == .writing {
+            input?.markAsFinished()
+            if frames > 0 {
+                writer.finishWriting {}
+            } else {
+                writer.cancelWriting()
+                if let outputURL {
+                    try? FileManager.default.removeItem(at: outputURL)
+                }
             }
+        } else if frames == 0, let outputURL {
+            writer?.cancelWriting()
+            try? FileManager.default.removeItem(at: outputURL)
         }
     }
 
@@ -445,13 +462,28 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         let input = self.input
         let writer = self.writer
+        let frames = frameCount
+        let outputURL = currentOutputURL
         let message = "录屏流意外停止：\(error)"
         lastFailure = message
         clearSessionLocked()
+        currentOutputURL = nil
         stateLock.unlock()
 
-        input?.markAsFinished()
-        writer?.finishWriting {}
+        if let writer, writer.status == .writing {
+            input?.markAsFinished()
+            if frames > 0 {
+                writer.finishWriting {}
+            } else {
+                writer.cancelWriting()
+                if let outputURL {
+                    try? FileManager.default.removeItem(at: outputURL)
+                }
+            }
+        } else if frames == 0, let outputURL {
+            writer?.cancelWriting()
+            try? FileManager.default.removeItem(at: outputURL)
+        }
         DispatchQueue.main.async { [weak self] in
             self?.onUnexpectedStop?(message)
         }

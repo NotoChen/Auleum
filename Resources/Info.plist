@@ -3,9 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>zh_CN</string>
-	<key>CFBundleDisplayName</key>
-	<string>Auleum</string>
+	<string>en</string>
 	<key>CFBundleExecutable</key>
 	<string>auleumd</string>
 	<key>CFBundleIconFile</key>
@@ -14,12 +12,20 @@
 	<string>io.github.notochen.auleum</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh_CN</string>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>Auleum</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>0.0.1</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -40,6 +46,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Auleum（幕帘） — 对物理世界生效的可见性开关</string>
+	<string>幕帘（Auleum） — 对物理世界生效的可见性开关</string>
 </dict>
 </plist>

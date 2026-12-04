@@ -77,7 +77,7 @@ extension SettingsWindowController {
         updateNotesCard = notesCard
 
         let privacy = AuleumTheme.label(
-            "更新只从 github.com/NotoChen/Auleum 的 Releases 下载，先校验 Release 提供的 SHA-256，再校验 app 签名和版本号。Auleum 不会上传设备信息；检查请求只带版本号作为 User-Agent。",
+            "更新只从 github.com/NotoChen/Auleum 的 Releases 下载，先校验 Release 提供的 SHA-256，再校验 app 签名和版本号。\(AuleumBrand.displayName)不会上传设备信息；检查请求只带版本号作为 User-Agent。",
             size: 10.5,
             color: AuleumTheme.tertiaryInk
         )
@@ -92,7 +92,7 @@ extension SettingsWindowController {
     func applyUpdateState(_ state: UpdateState) {
         currentUpdateState = state
         guard hasLoadedValues else { return }
-        updateVersionLabel.stringValue = state.currentVersion
+        updateVersionLabel.stringValue = "\(state.currentVersion) (\(Self.build))"
         updateLatestLabel.stringValue = state.latestVersion ?? "—"
         updateStatusLabel.stringValue = state.message ?? "尚未检查更新"
         updateStatusLabel.textColor = state.phase == .failed

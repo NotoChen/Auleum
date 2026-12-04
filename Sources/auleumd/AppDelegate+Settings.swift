@@ -28,8 +28,7 @@ extension AppDelegate {
                 if recording {
                     // 录制期间必须停掉 tap：否则按下的组合会被全局快捷键
                     // 消费，录制器拿不到事件，甚至直接起幕。
-                    self.globalHotkey?.stop()
-                    self.sceneHotkeys.values.forEach { $0.stop() }
+                    self.hotkeyDispatcher?.stop()
                     self.audit.write("hotkey_recording_started", [:])
                 } else if self.hotkeysNeedRestart {
                     self.startGlobalHotkeyIfPermitted()
@@ -48,7 +47,7 @@ extension AppDelegate {
                     || updated.remoteAutoDetectEnabled
                         != previous.remoteAutoDetectEnabled
                 // 只有定时/空闲自动起幕相关设置变化时才重置调度状态；
-                // 改颜色、背景这类保存不应把已经过的定时窗口重新算一遍。
+                // 改颜色这类保存不应把已经过的定时窗口重新算一遍。
                 let automationSettingsChanged =
                     updated.scheduleEnabled != previous.scheduleEnabled
                     || updated.scheduleWeekdays != previous.scheduleWeekdays
@@ -104,10 +103,12 @@ extension AppDelegate {
     }
 
     func showOnboarding(force: Bool = false) {
-        guard onboardingWindow == nil || force else {
-            onboardingWindow?.show()
+        if !force, let existing = onboardingWindow {
+            existing.show()
             return
         }
+        onboardingWindow?.window?.close()
+        onboardingWindow = nil
         let controller = OnboardingWindowController(hotkey: hotkeyDisplay)
         controller.onOpenSettings = { [weak self] in
             self?.showSettings()
@@ -136,23 +137,56 @@ extension AppDelegate {
         guarder.exitHotkeyModifiers = CGEventFlags(rawValue: config.hotkeyModifiers)
     }
 
-    func applyHotkey(_ config: AuleumConfig) {
-        globalHotkey?.stop()
-        let hotkey = GlobalHotkey(
-            keyCode: config.hotkeyKeyCode,
-            modifiers: CGEventFlags(rawValue: config.hotkeyModifiers)
-        )
-        hotkey.onPressed = { [weak self] in self?.handleHotkey() }
-        hotkey.onUnavailable = { [weak self] in
+    func setupHotkeyDispatcher() {
+        let dispatcher = hotkeyDispatcher ?? GlobalHotkeyDispatcher()
+        dispatcher.setEntries(buildHotkeyEntries(from: config))
+        dispatcher.onTriggered = { [weak self] id in
+            guard let self else { return }
+            if id == "main" {
+                self.handleHotkey()
+            } else if let scene = AuleumScene(rawValue: id) {
+                self.handleSceneHotkey(scene)
+            }
+        }
+        dispatcher.onUnavailable = { [weak self] in
             guard let self else { return }
             self.audit.write("hotkey_unavailable", [:])
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.state == .idle, self.globalHotkey?.isActive != true else { return }
-                _ = self.globalHotkey?.start()
+                guard let self, self.state == .idle, self.hotkeysNeedRestart else { return }
+                // 始终通过权限守卫重启，避免权限被撤销后弹系统 TCC 同意框。
+                self.startGlobalHotkeyIfPermitted()
             }
         }
-        globalHotkey = hotkey
-        configureSceneHotkeys()
+        hotkeyDispatcher = dispatcher
+    }
+
+    func buildHotkeyEntries(from config: AuleumConfig) -> [GlobalHotkeyDispatcher.Entry] {
+        var entries: [GlobalHotkeyDispatcher.Entry] = [
+            GlobalHotkeyDispatcher.Entry(
+                id: "main",
+                keyCode: config.hotkeyKeyCode,
+                modifiers: CGEventFlags(rawValue: config.hotkeyModifiers)
+            ),
+        ]
+        for scene in AuleumScene.allCases {
+            let binding = config.sceneHotkey(for: scene)
+            guard binding.isValid else { continue }
+            entries.append(
+                GlobalHotkeyDispatcher.Entry(
+                    id: scene.rawValue,
+                    keyCode: binding.keyCode,
+                    modifiers: binding.binding.modifiers
+                )
+            )
+        }
+        return entries
+    }
+
+    func applyHotkey(_ config: AuleumConfig) {
+        if LaunchAgent.isInstalled {
+            pendingManagedAgentTermination = false
+        }
+        setupHotkeyDispatcher()
         startGlobalHotkeyIfPermitted()
     }
 
@@ -167,7 +201,7 @@ extension AppDelegate {
         audit.write("launch_agent_disabled", [
             "action": "terminate_when_idle",
             "veil": veilOn,
-            "recording": recorder.isRecording,
+            "recording": recorder.isBusy,
         ])
         terminateForManagedAgentIfIdle()
     }
@@ -176,7 +210,7 @@ extension AppDelegate {
         guard pendingManagedAgentTermination,
               !didTeardown,
               state == .idle,
-              !recorder.isRecording,
+              !recorder.isBusy,
               NSApp.modalWindow == nil else { return }
         pendingManagedAgentTermination = false
         audit.write("launch_agent_unloading", [:])
@@ -184,34 +218,6 @@ extension AppDelegate {
             guard let self else { return }
             self.teardown()
             NSApp.terminate(nil)
-        }
-    }
-
-    func configureSceneHotkeys() {
-        sceneHotkeys.values.forEach { $0.stop() }
-        sceneHotkeys.removeAll()
-        for scene in AuleumScene.allCases {
-            let binding = config.sceneHotkey(for: scene)
-            guard binding.isValid else { continue }
-            let hotkey = GlobalHotkey(
-                keyCode: binding.keyCode,
-                modifiers: binding.binding.modifiers
-            )
-            hotkey.onPressed = { [weak self] in
-                self?.handleSceneHotkey(scene)
-            }
-            hotkey.onUnavailable = { [weak self] in
-                guard let self else { return }
-                self.audit.write(
-                    "scene_hotkey_unavailable",
-                    ["scene": scene.rawValue]
-                )
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.state == .idle else { return }
-                    self.startGlobalHotkeyIfPermitted()
-                }
-            }
-            sceneHotkeys[scene] = hotkey
         }
     }
 }

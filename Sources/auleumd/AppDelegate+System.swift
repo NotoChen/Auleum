@@ -73,13 +73,8 @@ extension AppDelegate {
     /// 用户从授权浮窗完成授权后，onAllGranted 会再次调用这里。
     func startGlobalHotkeyIfPermitted() {
         guard Permissions.hasAccessibility() else { return }
-        if globalHotkey?.start() == false {
-            NSLog("Auleum: global hotkey monitor could not be started")
-        }
-        for (scene, hotkey) in sceneHotkeys where hotkey.start() == false {
-            NSLog(
-                "Auleum: scene hotkey monitor could not be started: \(scene.rawValue)"
-            )
+        if hotkeyDispatcher?.start() == false {
+            NSLog("Auleum: global hotkey dispatcher could not be started")
         }
     }
 
@@ -211,9 +206,9 @@ extension AppDelegate {
                 "reason": reason,
                 "action": "veil_kept",
             ])
-            markVeilDegraded(reason: reason)
             NSLog("Auleum: 输入拦截失效；幕帘保持遮挡。请修复权限，或使用 auleumctl panic 应急撤幕")
         }
+        markVeilDegraded(reason: reason)
     }
 
     func handleShieldFailure(_ reason: String) {
@@ -267,11 +262,9 @@ extension AppDelegate {
         refreshVeilHealth()
     }
 
-    /// 全局或任一场景快捷键失效时都需要重挂；只看全局键会漏掉唤醒后
-    /// 场景键单独失效的情况。
+    /// 全局单 tap 分发器失效时需要重挂。
     var hotkeysNeedRestart: Bool {
-        if globalHotkey?.isActive != true { return true }
-        return sceneHotkeys.values.contains { !$0.isActive }
+        hotkeyDispatcher?.isActive != true
     }
 
     /// 输入与覆盖都健康后才清除降级标记。
@@ -289,7 +282,7 @@ extension AppDelegate {
         let screens = ScreenInventory.current()
         guard !screens.isEmpty, shield.isUp else { return false }
         let displayIDs = Set(screens.map(\.displayID))
-        return displayIDs.isSubset(of: shield.displayIDs)
+        return displayIDs.isSubset(of: shield.coveredDisplayIDs)
     }
 
     /// 覆盖失败后最多补涂三轮（0.25s / 1s / 3s），之后等待显示器事件或下次唤醒。

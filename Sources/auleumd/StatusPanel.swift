@@ -184,12 +184,13 @@ final class DashboardViewController: NSViewController {
         root.subviews[0].translatesAutoresizingMaskIntoConstraints = false
 
         let icon = AuleumBrandIconView(size: 31)
-        let name = NSTextField(labelWithString: "AULEUM")
+        let brandName = AuleumBrand.displayName
+        let name = NSTextField(labelWithString: brandName)
         name.attributedStringValue = NSAttributedString(
-            string: "AULEUM",
+            string: brandName,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .bold),
-                .kern: 1.5,
+                .font: NSFont.systemFont(ofSize: 13.5, weight: .bold),
+                .kern: 0.4,
                 .foregroundColor: AuleumTheme.ink,
             ]
         )
@@ -199,7 +200,7 @@ final class DashboardViewController: NSViewController {
         let brandText = AuleumTheme.stack([name, subtitle], spacing: 1)
         let quitButton = AuleumIconButton(
             symbol: "power",
-            accessibilityLabel: "退出 Auleum",
+            accessibilityLabel: "退出\(brandName)",
             target: self,
             action: #selector(quitClicked)
         )
@@ -359,9 +360,11 @@ final class DashboardViewController: NSViewController {
         let degraded: CGFloat = snapshot.degradedReason == nil ? 0 : 68
         let update: CGFloat = updateCard.isHidden ? 0 : 84
         let remote: CGFloat = remoteCard.isHidden ? 0 : 62
+        let computed = base + missingPermissions + degraded + update + remote
+        let maxHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 80
         return NSSize(
             width: 420,
-            height: base + missingPermissions + degraded + update + remote
+            height: min(computed, max(460, min(maxHeight, 700)))
         )
     }
 
@@ -776,14 +779,14 @@ private final class DashboardUpdateCard: NSView {
         case .ready:
             isHiddenState = false
             title.stringValue = "更新已就绪 \(version)"
-            detail.stringValue = "安装后 Auleum 会自动重启"
+            detail.stringValue = "安装后\(AuleumBrand.displayName)会自动重启"
             actionButton.isHidden = false
             actionButton.setTitle("安装并重启")
             actionButton.isEnabled = true
         case .installing:
             isHiddenState = false
             title.stringValue = "正在安装更新"
-            detail.stringValue = "Auleum 即将重启…"
+            detail.stringValue = "\(AuleumBrand.displayName)即将重启…"
             actionButton.isHidden = true
         case .failed where state.isManual:
             isHiddenState = false
@@ -943,7 +946,7 @@ private final class DashboardPermissionCard: NSView {
             weight: .semibold
         )
         let detail = AuleumTheme.label(
-            "打开系统设置，把 Auleum 拖进对应列表。",
+            "打开系统设置，把\(AuleumBrand.displayName)拖进对应列表。",
             size: 9.5,
             color: AuleumTheme.secondaryInk
         )

@@ -35,11 +35,13 @@ public struct UpdateVersion: Comparable, CustomStringConvertible, Sendable {
             numbers.append(value)
         }
         components = numbers
-        if pieces.count == 2, !pieces[1].isEmpty {
-            // 预发布标签会被拼进下载目录名（v<version>），只允许
-            // semver 的标识字符，避免 `/`、`..` 之类做路径穿越。
-            let labels = pieces[1].split(separator: ".")
-            guard labels.allSatisfy({ label in
+        if pieces.count == 2 {
+            // 禁止 "1.0.0-" 或 "1.0.0-.." 这类空预发布标签，同时只允许 semver 标识字符，
+            // 避免 `/`、`..` 被拼进暂存目录名造成路径穿越。
+            guard !pieces[1].isEmpty else { return nil }
+            let labels = pieces[1].split(separator: ".", omittingEmptySubsequences: false)
+            guard !labels.isEmpty,
+                  labels.allSatisfy({ label in
                 !label.isEmpty && label.allSatisfy { character in
                     character.isASCII
                         && (character.isLetter || character.isNumber || character == "-")
@@ -106,15 +108,16 @@ public struct UpdateVersion: Comparable, CustomStringConvertible, Sendable {
 /// 发布资产里的 SHA-256 清单。支持 `hash  filename`、`hash *filename`。
 public enum UpdateChecksum {
     public static func parse(_ text: String, matching filename: String) -> String? {
-        for line in text.split(whereSeparator: \.isNewline) {
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 2 else { continue }
-            let hash = String(fields[0]).lowercased()
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard let sep = line.firstIndex(where: \.isWhitespace) else { continue }
+            let hash = String(line[..<sep]).lowercased()
             guard hash.count == 64,
                   hash.allSatisfy(\.isHexDigit) else {
                 continue
             }
-            var name = String(fields[1])
+            var name = String(line[sep...]).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { continue }
             if name.hasPrefix("*") {
                 name.removeFirst()
             }

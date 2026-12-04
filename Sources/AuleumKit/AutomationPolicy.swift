@@ -108,13 +108,22 @@ public enum InputIdleMonitor {
         if !includeSynthetic, let hidIdle = hidIdleSeconds() {
             return hidIdle
         }
-        let state = CGEventSourceStateID.combinedSessionState
+        let state: CGEventSourceStateID = includeSynthetic
+            ? .combinedSessionState
+            : .hidSystemState
+        // kCGAnyInputEventType (~0)：一次系统调用覆盖全部键鼠/拖拽/触控板事件。
+        if let anyInput = CGEventType(rawValue: ~0) {
+            return max(0, CGEventSource.secondsSinceLastEventType(state, eventType: anyInput))
+        }
         let eventTypes: [CGEventType] = [
             .keyDown,
             .flagsChanged,
             .leftMouseDown,
             .rightMouseDown,
             .otherMouseDown,
+            .leftMouseDragged,
+            .rightMouseDragged,
+            .otherMouseDragged,
             .scrollWheel,
             .mouseMoved,
         ]

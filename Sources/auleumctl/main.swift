@@ -3,7 +3,7 @@ import Foundation
 
 func usage() -> Never {
     print("""
-    auleumctl — 控制 Auleum 幕帘
+    auleumctl — 控制幕帘（Auleum）
 
       auleumctl on [--minutes N]              升起幕帘（纯色 + 拦截物理输入）
       auleumctl protect [--minutes N]         同 on；并设置本次保护时长
@@ -12,11 +12,13 @@ func usage() -> Never {
       auleumctl off                           请求解除（双击 Esc / 快捷键 → 验证）
       auleumctl remote on|off|auto|status     远程兼容：手动开/关/恢复自动识别
       auleumctl panic                         应急强制撤幕（不验指纹，需本地 shell）
-      auleumctl status                        查看状态（JSON，含真实调用方）
+      auleumctl status                        查看状态（JSON，含真实调用方与近期摘要）
       auleumctl doctor                        自检：权限 / 屏 / gamma 纯色 / tap / 审计链 / 自启
 
-      auleumctl capture [--out PATH] [--display N | --display-id ID] [--all] [--cursor] [--region x,y,w,h] [--client NAME]
-                                               截取桌面（画面中不含幕帘）；--all 每屏一张
+      auleumctl windows                       列出可单独截取的应用窗口（CGWindowID）
+      auleumctl capture [--out PATH] [--display N | --display-id ID | --all | --window ID | --app NAME]
+                        [--cursor] [--region x,y,w,h] [--client NAME]
+                                               截取桌面或单个窗口/应用（画面中不含幕帘）
       auleumctl record start [--out PATH] [--display N | --display-id ID] [--fps 30] [--bitrate 8000000] [--client NAME]
       auleumctl record stop
 
@@ -32,216 +34,256 @@ func usage() -> Never {
     exit(2)
 }
 
-var args = Array(CommandLine.arguments.dropFirst())
-guard let command = args.first else { usage() }
-args.removeFirst()
-if command == "help" || args.contains("--help") || args.contains("-h") {
-    usage()
-}
-
-func value(for flag: String) -> String? {
-    guard let index = args.firstIndex(of: flag),
-          args.index(after: index) < args.endIndex else { return nil }
-    let value = args[args.index(after: index)]
-    // 下一个参数还是选项，说明 flag 缺值。不能把别的选项当成值吞掉。
-    guard !value.hasPrefix("--") else { return nil }
-    return value
-}
-
-func clientName() -> String? {
-    let environment = ProcessInfo.processInfo.environment
-    return value(for: "--client") ?? environment["AULEUM_CLIENT"]
-}
-
-func hasFlag(_ flag: String) -> Bool { args.contains(flag) }
-
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("\(message)\n".utf8))
     exit(1)
 }
 
-func integerValue(for flag: String,
-                  range: ClosedRange<Int>,
-                  name: String) -> Int? {
-    guard hasFlag(flag) else { return nil }
-    guard let raw = value(for: flag) else {
-        fail("\(name) 需要一个整数")
-    }
-    guard let parsed = Int(raw), range.contains(parsed) else {
-        fail("\(name) 必须是 \(range.lowerBound)–\(range.upperBound) 的整数")
-    }
-    return parsed
+struct ParsedArgs {
+    let positionals: [String]
+    let flags: Set<String>
+    let values: [String: String]
 }
 
-/// `--display all` 是 capture 的整屏模式；其余值必须是明确的显示器序号，
-/// 写错时报错而不是悄悄退回 0 号屏。
-func displayIndexValue() -> Int? {
-    guard hasFlag("--display") else { return nil }
-    guard let raw = value(for: "--display") else {
-        fail("--display 需要一个整数或 all")
+func parseArgs(
+    _ raw: [String],
+    booleanFlags: Set<String> = [],
+    valueFlags: Set<String> = []
+) -> ParsedArgs {
+    var positionals: [String] = []
+    var flags: Set<String> = []
+    var values: [String: String] = [:]
+    var index = 0
+    while index < raw.count {
+        let token = raw[index]
+        if token == "--help" || token == "-h" {
+            usage()
+        }
+        if booleanFlags.contains(token) {
+            flags.insert(token)
+            index += 1
+            continue
+        }
+        if valueFlags.contains(token) {
+            guard index + 1 < raw.count else {
+                fail("\(token) 缺少参数值")
+            }
+            let next = raw[index + 1]
+            if next.hasPrefix("--") && (booleanFlags.contains(next) || valueFlags.contains(next)) {
+                fail("\(token) 缺少参数值")
+            }
+            values[token] = next
+            index += 2
+            continue
+        }
+        if token.hasPrefix("-") {
+            fail("未知选项：\(token)")
+        }
+        positionals.append(token)
+        index += 1
     }
-    guard let parsed = Int(raw), (0...63).contains(parsed) else {
-        fail("--display 必须是 0–63 的整数，或 all")
-    }
-    return parsed
+    return ParsedArgs(positionals: positionals, flags: flags, values: values)
 }
 
-func displayIDValue() -> UInt32? {
-    guard hasFlag("--display-id") else { return nil }
-    guard let raw = value(for: "--display-id"),
-          let parsed = UInt32(raw), parsed > 0 else {
-        fail("--display-id 必须是 1–4294967295 的整数")
+func integerOption(_ parsed: ParsedArgs, flag: String, range: ClosedRange<Int>) -> Int? {
+    guard let raw = parsed.values[flag] else { return nil }
+    guard let value = Int(raw), range.contains(value) else {
+        fail("\(flag) 必须是 \(range.lowerBound)–\(range.upperBound) 的整数")
     }
-    return parsed
+    return value
 }
 
-func minutesValue() -> Int? {
-    guard hasFlag("--minutes") else { return nil }
-    guard let raw = value(for: "--minutes") else {
-        fail("--minutes 需要一个整数")
+func uint32Option(_ parsed: ParsedArgs, flag: String) -> UInt32? {
+    guard let raw = parsed.values[flag] else { return nil }
+    guard let value = UInt32(raw), value > 0 else {
+        fail("\(flag) 必须是 1–4294967295 的整数")
     }
-    guard let minutes = Int(raw), (0...1440).contains(minutes) else {
-        fail("--minutes 必须是 0–1440 的整数")
-    }
-    return minutes
+    return value
+}
+
+func clientName(from parsed: ParsedArgs) -> String? {
+    parsed.values["--client"] ?? ProcessInfo.processInfo.environment["AULEUM_CLIENT"]
 }
 
 func daemonPath() -> String {
     let installed = "/Applications/Auleum.app/Contents/MacOS/auleumd"
     if FileManager.default.isExecutableFile(atPath: installed) { return installed }
-    let sibling = URL(fileURLWithPath: CommandLine.arguments[0])
-        .deletingLastPathComponent().appendingPathComponent("auleumd").path
+    let selfURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    let sibling = selfURL.deletingLastPathComponent().appendingPathComponent("auleumd").path
     if FileManager.default.isExecutableFile(atPath: sibling) { return sibling }
-    return installed
+    fail("找不到可执行的 auleumd（已检查 \(installed) 与 \(sibling)）")
+}
+
+var args = Array(CommandLine.arguments.dropFirst())
+guard let command = args.first else { usage() }
+args.removeFirst()
+
+if command == "-h" || command == "--help" || command == "help" {
+    usage()
 }
 
 /// 本地命令（不需要 auleumd 在跑）
 switch command {
 case "install-agent":
-    if let error = LaunchAgent.install(executable: daemonPath()) {
-        FileHandle.standardError.write(Data("安装失败：\(error)\n".utf8))
-        exit(1)
+    let parsed = parseArgs(args)
+    guard parsed.positionals.isEmpty else { fail("install-agent 不接受位置参数") }
+    let exe = daemonPath()
+    if let error = LaunchAgent.install(executable: exe) {
+        fail("安装失败：\(error)")
     }
     print("已安装开机自启：\(LaunchAgent.plistURL.path)")
-    print("程序：\(daemonPath())")
+    print("程序：\(exe)")
     exit(0)
 case "uninstall-agent":
+    let parsed = parseArgs(args)
+    guard parsed.positionals.isEmpty else { fail("uninstall-agent 不接受位置参数") }
     if let error = LaunchAgent.uninstall() {
-        FileHandle.standardError.write(Data("移除失败：\(error)\n".utf8))
-        exit(1)
+        fail("移除失败：\(error)")
     }
     print("已移除开机自启")
     exit(0)
 case "agent-status":
+    let parsed = parseArgs(args)
+    guard parsed.positionals.isEmpty else { fail("agent-status 不接受位置参数") }
     let status = LaunchAgent.status()
     print("plist：\(status.installed ? "已安装" : "未安装")  \(LaunchAgent.plistURL.path)")
     print("launchd：\(status.loaded ? "已加载" : "未加载")")
     if let exe = status.executablePath { print("程序：\(exe)") }
     exit(0)
-case "audit" where hasFlag("--verify"):
-    let result = AuditLog.verify()
-    if result.ok {
-        print("审计链完整：\(result.count) 条")
-        exit(0)
-    }
-    print("审计链断裂：第 \(result.brokenAtLine ?? -1) 行，\(result.reason ?? "")")
-    exit(1)
 default:
     break
 }
 
 let request: ControlRequest
 switch command {
-case "on":
+case "on", "protect":
+    let parsed = parseArgs(args, valueFlags: ["--minutes"])
+    guard parsed.positionals.isEmpty else { fail("\(command) 不接受位置参数") }
     request = ControlRequest(
-        cmd: "on",
-        minutes: minutesValue()
-    )
-case "protect":
-    request = ControlRequest(
-        cmd: "protect",
-        minutes: minutesValue()
+        cmd: command,
+        minutes: integerOption(parsed, flag: "--minutes", range: 0...1440)
     )
 case "scene":
-    guard let raw = args.first,
-          let scene = AuleumScene(rawValue: raw) else {
-        FileHandle.standardError.write(
-            Data("场景必须是 away、meeting、guest 或 focus\n".utf8)
-        )
-        exit(1)
+    let parsed = parseArgs(args, valueFlags: ["--minutes"])
+    guard parsed.positionals.count == 1,
+          let scene = AuleumScene(rawValue: parsed.positionals[0]) else {
+        fail("场景必须是 away、meeting、guest 或 focus")
     }
     request = ControlRequest(
         cmd: "scene",
-        minutes: minutesValue(),
+        minutes: integerOption(parsed, flag: "--minutes", range: 0...1440),
         scene: scene.rawValue
     )
-case "off":
-    request = ControlRequest(cmd: "off")
+case "off", "status", "doctor", "panic", "windows":
+    let parsed = parseArgs(args)
+    guard parsed.positionals.isEmpty else { fail("\(command) 不接受位置参数") }
+    request = ControlRequest(cmd: command)
 case "remote":
-    let action = (args.first ?? "status").lowercased()
+    let parsed = parseArgs(args)
+    guard parsed.positionals.count <= 1 else { fail("remote 只接受一个动作：on、off、auto 或 status") }
+    let action = (parsed.positionals.first ?? "status").lowercased()
     guard ["on", "off", "auto", "status"].contains(action) else {
-        FileHandle.standardError.write(
-            Data("remote 需要 on、off、auto 或 status\n".utf8)
-        )
-        exit(1)
+        fail("remote 需要 on、off、auto 或 status")
     }
     request = ControlRequest(cmd: "remote", remote: action)
-case "status":
-    request = ControlRequest(cmd: "status")
-case "doctor":
-    request = ControlRequest(cmd: "doctor")
-case "panic":
-    request = ControlRequest(cmd: "panic")
 case "capture":
-    let displayArg = value(for: "--display")
-    let all = hasFlag("--all") || displayArg == "all"
-    let client = value(for: "--client") ?? ProcessInfo.processInfo.environment["AULEUM_CLIENT"]
+    let parsed = parseArgs(
+        args,
+        booleanFlags: ["--all", "--cursor"],
+        valueFlags: ["--out", "--display", "--display-id", "--region", "--client", "--window", "--app"]
+    )
+    guard parsed.positionals.isEmpty else { fail("capture 不接受位置参数：\(parsed.positionals.joined(separator: " "))") }
+    let displayArg = parsed.values["--display"]
+    let all = parsed.flags.contains("--all") || displayArg == "all"
+    let windowID = uint32Option(parsed, flag: "--window")
+    let appQuery = parsed.values["--app"]
+    if windowID != nil && appQuery != nil {
+        fail("--window 与 --app 不能同时指定")
+    }
+    if (windowID != nil || appQuery != nil) && (all || displayArg != nil || parsed.values["--display-id"] != nil || parsed.values["--region"] != nil) {
+        fail("--window / --app 不能与 --all / --display / --display-id / --region 同时使用")
+    }
+    let displayIndex: Int?
+    if all {
+        displayIndex = nil
+    } else if let raw = displayArg {
+        guard let parsedIndex = Int(raw), (0...63).contains(parsedIndex) else {
+            fail("--display 必须是 0–63 的整数，或 all")
+        }
+        displayIndex = parsedIndex
+    } else {
+        displayIndex = nil
+    }
     request = ControlRequest(
         cmd: "capture",
-        out: value(for: "--out"),
-        display: all ? nil : displayIndexValue(),
-        displayID: all ? nil : displayIDValue(),
-        cursor: hasFlag("--cursor"),
-        region: value(for: "--region"),
+        out: parsed.values["--out"],
+        display: displayIndex,
+        displayID: all ? nil : uint32Option(parsed, flag: "--display-id"),
+        cursor: parsed.flags.contains("--cursor"),
+        region: parsed.values["--region"],
         allDisplays: all,
-        client: client
+        client: clientName(from: parsed),
+        windowID: windowID,
+        app: appQuery
     )
 case "record":
     guard let action = args.first else { usage() }
+    let rest = Array(args.dropFirst())
     if action == "start" {
-        let client = clientName()
+        let parsed = parseArgs(
+            rest,
+            valueFlags: ["--out", "--display", "--display-id", "--fps", "--bitrate", "--client"]
+        )
+        guard parsed.positionals.isEmpty else { fail("record start 不接受位置参数") }
         request = ControlRequest(
             cmd: "record_start",
-            out: value(for: "--out"),
-            display: displayIndexValue(),
-            displayID: displayIDValue(),
-            fps: integerValue(for: "--fps", range: 1...60, name: "--fps"),
-            bitrate: integerValue(
-                for: "--bitrate",
-                range: 0...200_000_000,
-                name: "--bitrate"
-            ),
-            client: client
+            out: parsed.values["--out"],
+            display: integerOption(parsed, flag: "--display", range: 0...63),
+            displayID: uint32Option(parsed, flag: "--display-id"),
+            fps: integerOption(parsed, flag: "--fps", range: 1...60),
+            bitrate: integerOption(parsed, flag: "--bitrate", range: 0...200_000_000),
+            client: clientName(from: parsed)
         )
     } else if action == "stop" {
+        let parsed = parseArgs(rest)
+        guard parsed.positionals.isEmpty else { fail("record stop 不接受位置参数") }
         request = ControlRequest(cmd: "record_stop")
     } else {
         usage()
     }
 case "audit":
-    let count: Int
-    if let raw = args.first {
-        guard let parsed = Int(raw), parsed > 0, parsed <= 10_000 else {
-            FileHandle.standardError.write(Data("审计条数必须在 1–10000 之间\n".utf8))
-            exit(1)
+    let parsed = parseArgs(args, booleanFlags: ["--verify"])
+    if parsed.flags.contains("--verify") {
+        guard parsed.positionals.isEmpty else { fail("audit --verify 不接受位置参数") }
+        let result = AuditLog.verify()
+        if result.ok {
+            if let reason = result.reason {
+                if result.legacy > 0 {
+                    print("审计检查通过：\(result.legacy) 条旧格式记录（\(reason)）")
+                } else {
+                    print("审计检查通过：\(reason)")
+                }
+            } else if result.legacy > 0 {
+                print("审计链完整：\(result.count) 条（另有 \(result.legacy) 条旧格式记录）")
+            } else {
+                print("审计链完整：\(result.count) 条")
+            }
+            exit(0)
         }
-        count = parsed
+        print("审计链断裂：第 \(result.brokenAtLine ?? -1) 行，\(result.reason ?? "")")
+        exit(1)
+    }
+    let count: Int
+    if let raw = parsed.positionals.first {
+        guard parsed.positionals.count == 1,
+              let parsedCount = Int(raw), parsedCount > 0, parsedCount <= 10_000 else {
+            fail("审计条数必须在 1–10000 之间")
+        }
+        count = parsedCount
     } else {
         count = 20
     }
-    request = ControlRequest(cmd: "audit", display: count)
-case "-h", "--help", "help":
-    usage()
+    request = ControlRequest(cmd: "audit", display: count, limit: count)
 default:
     usage()
 }
@@ -259,6 +301,5 @@ do {
     }
     exit(response.ok ? 0 : 1)
 } catch {
-    FileHandle.standardError.write(Data("auleumctl: \(error)\n".utf8))
-    exit(1)
+    fail("auleumctl: \(error)")
 }

@@ -21,7 +21,7 @@ public enum UpdateInstaller {
 
     public static func downloadAndStage(
         _ release: UpdateRelease,
-        session: URLSession = UpdateChecker.makeSession()
+        session: URLSession = UpdateChecker.sharedSession
     ) async throws -> StagedUpdate {
         guard ReleaseURLPolicy.isSafeFileName(release.assetName),
               ReleaseURLPolicy.isTrusted(release.assetURL),
@@ -55,51 +55,53 @@ public enum UpdateInstaller {
             attributes: [.posixPermissions: 0o700]
         )
 
-        let checksumData = try await fetchChecksum(
-            release.checksumURL,
-            session: session
-        )
-        guard let checksumText = String(data: checksumData, encoding: .utf8),
-              let expected = UpdateChecksum.parse(
-                checksumText,
-                matching: release.assetName
-              ) else {
-            throw UpdateError.releaseMissingChecksum
+        do {
+            let checksumData = try await fetchChecksum(
+                release.checksumURL,
+                session: session
+            )
+            guard let checksumText = String(data: checksumData, encoding: .utf8),
+                  let expected = UpdateChecksum.parse(
+                    checksumText,
+                    matching: release.assetName
+                  ) else {
+                throw UpdateError.releaseMissingChecksum
+            }
+
+            let actualDigest = try await downloadArchiveAndHash(
+                release.assetURL,
+                session: session,
+                to: archive
+            )
+            guard actualDigest == expected else {
+                throw UpdateError.checksumMismatch
+            }
+
+            try FileManager.default.createDirectory(
+                at: extracted,
+                withIntermediateDirectories: true
+            )
+            try run(
+                "/usr/bin/ditto",
+                ["-x", "-k", archive.path, extracted.path]
+            )
+
+            let appURL = try locateApp(in: extracted)
+            try validateBundle(appURL, expectedVersion: release.version)
+            try verifySignature(appURL)
+
+            return StagedUpdate(
+                release: release,
+                appURL: appURL,
+                archiveURL: archive,
+                stagingDirectory: root,
+                logURL: Paths.updateLogURL
+            )
+        } catch {
+            // 校验或解压失败立即清掉暂存目录，不把不可信产物留在磁盘。
+            try? FileManager.default.removeItem(at: root)
+            throw error
         }
-
-        try await downloadArchive(
-            release.assetURL,
-            session: session,
-            to: archive
-        )
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: archive.path
-        )
-        guard sha256(of: archive) == expected else {
-            throw UpdateError.checksumMismatch
-        }
-
-        try FileManager.default.createDirectory(
-            at: extracted,
-            withIntermediateDirectories: true
-        )
-        try run(
-            "/usr/bin/ditto",
-            ["-x", "-k", archive.path, extracted.path]
-        )
-
-        let appURL = try locateApp(in: extracted)
-        try validateBundle(appURL, expectedVersion: release.version)
-        try verifySignature(appURL)
-
-        return StagedUpdate(
-            release: release,
-            appURL: appURL,
-            archiveURL: archive,
-            stagingDirectory: root,
-            logURL: Paths.updateLogURL
-        )
     }
 
     /// 写入安装脚本并启动它。脚本会等待当前进程退出，再替换 app 并重启。
@@ -154,7 +156,12 @@ public enum UpdateInstaller {
         posix_spawn_file_actions_addopen(&fileActions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&fileActions, 1, "/dev/null", O_WRONLY, 0)
         posix_spawn_file_actions_addopen(&fileActions, 2, "/dev/null", O_WRONLY, 0)
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+        // POSIX_SPAWN_CLOEXEC_DEFAULT：关闭除 0/1/2 外的所有继承 fd，
+        // 避免更新脚本继续持有 daemon.lock、控制 socket 或审计句柄。
+        posix_spawnattr_setflags(
+            &attributes,
+            Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+        )
 
         var pid: pid_t = 0
         var argv: [UnsafeMutablePointer<CChar>?] = [
@@ -276,13 +283,19 @@ public enum UpdateInstaller {
         fi
 
         echo "launching updated app"
-        /usr/bin/open "$TARGET"
+        REAL_TARGET="$(cd "$(dirname "$TARGET")" && pwd -P)/$(basename "$TARGET")"
+        LAUNCHD_LABEL="\(LaunchAgent.label)"
+        USER_UID="$(id -u)"
+        if /bin/launchctl print "gui/$USER_UID/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+            /bin/launchctl kickstart -k "gui/$USER_UID/$LAUNCHD_LABEL" || /usr/bin/open "$TARGET"
+        else
+            /usr/bin/open "$TARGET"
+        fi
         i=0
         while [ "$i" -lt 150 ]; do
-            # 用固定字符串匹配进程命令行；pgrep -f 会把路径当正则，
-            # 路径里出现括号/加号时会误判成"没启动"并错误回滚。
-            if /bin/ps -U "$(id -u)" -axww -o command= \
-                | /usr/bin/grep -F "$TARGET/Contents/MacOS/auleumd" \
+            # 不带 -a（BSD ps 的 -a 会覆盖 -u），并同时兼容真实路径与原路径，避免 symlink 误回滚。
+            if /bin/ps -u "$USER_UID" -ww -o command= \
+                | /usr/bin/grep -F -- "$REAL_TARGET/Contents/MacOS/auleumd" \
                 | /usr/bin/grep -v grep >/dev/null 2>&1; then
                 rm -rf "$BACKUP"
                 echo "updated app is running"
@@ -295,7 +308,11 @@ public enum UpdateInstaller {
         echo "updated app did not start; rolling back"
         rm -rf "$TARGET"
         [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET"
-        /usr/bin/open "$TARGET"
+        if /bin/launchctl print "gui/$USER_UID/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+            /bin/launchctl kickstart -k "gui/$USER_UID/$LAUNCHD_LABEL" || /usr/bin/open "$TARGET"
+        else
+            /usr/bin/open "$TARGET"
+        fi
         exit 1
         """
     }
@@ -308,7 +325,7 @@ public enum UpdateInstaller {
             throw UpdateError.untrustedURL(url.absoluteString)
         }
         do {
-            let (data, response) = try await session.data(from: url)
+            let (bytes, response) = try await session.bytes(from: url)
             guard let http = response as? HTTPURLResponse else {
                 throw UpdateError.invalidResponse
             }
@@ -318,8 +335,13 @@ public enum UpdateInstaller {
             if http.expectedContentLength > Int64(maxChecksumBytes) {
                 throw UpdateError.downloadFailed("校验文件过大")
             }
-            guard data.count <= maxChecksumBytes else {
-                throw UpdateError.downloadFailed("校验文件过大")
+            var data = Data()
+            data.reserveCapacity(min(maxChecksumBytes, max(1024, Int(http.expectedContentLength))))
+            for try await byte in bytes {
+                if data.count >= maxChecksumBytes {
+                    throw UpdateError.downloadFailed("校验文件过大")
+                }
+                data.append(byte)
             }
             return data
         } catch let error as UpdateError {
@@ -329,42 +351,87 @@ public enum UpdateInstaller {
         }
     }
 
-    /// 流式下载到文件，避免整个更新包驻留内存；超过上限立即拒绝。
-    private static func downloadArchive(
+    /// 流式下载到 0600 文件并边下边算 SHA-256：超限立刻中断，同时省掉二次整包读盘。
+    private static func downloadArchiveAndHash(
         _ url: URL,
         session: URLSession,
         to destination: URL
-    ) async throws {
+    ) async throws -> String {
         guard ReleaseURLPolicy.isTrusted(url) else {
             throw UpdateError.untrustedURL(url.absoluteString)
         }
-        let tempURL: URL
+        let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {
-            (tempURL, response) = try await session.download(from: url)
+            (bytes, response) = try await session.bytes(from: url)
         } catch {
             throw UpdateError.downloadFailed(error.localizedDescription)
         }
-        defer { try? FileManager.default.removeItem(at: tempURL) }
         guard let http = response as? HTTPURLResponse else {
             throw UpdateError.invalidResponse
         }
         guard (200..<300).contains(http.statusCode) else {
             throw UpdateError.httpStatus(http.statusCode)
         }
-        let size = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size > 0 else {
-            throw UpdateError.downloadFailed("下载结果为空")
-        }
-        guard size <= maxArchiveBytes else {
+        if http.expectedContentLength > Int64(maxArchiveBytes) {
             throw UpdateError.downloadFailed("更新包超过大小上限")
         }
+
         try? FileManager.default.removeItem(at: destination)
+        let fd = open(destination.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw UpdateError.downloadFailed("无法创建下载文件：\(String(cString: strerror(errno)))")
+        }
+        defer { close(fd) }
+
+        var hasher = SHA256()
+        var totalBytes = 0
+        var chunk = [UInt8]()
+        chunk.reserveCapacity(64 * 1024)
+
+        func flushChunk() throws {
+            guard !chunk.isEmpty else { return }
+            hasher.update(data: chunk)
+            try chunk.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                while offset < raw.count {
+                    let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                    if written < 0 {
+                        if errno == EINTR { continue }
+                        throw UpdateError.downloadFailed("写入下载文件失败：\(String(cString: strerror(errno)))")
+                    }
+                    offset += written
+                }
+            }
+            chunk.removeAll(keepingCapacity: true)
+        }
+
         do {
-            try FileManager.default.moveItem(at: tempURL, to: destination)
+            for try await byte in bytes {
+                totalBytes += 1
+                if totalBytes > maxArchiveBytes {
+                    throw UpdateError.downloadFailed("更新包超过大小上限")
+                }
+                chunk.append(byte)
+                if chunk.count >= 64 * 1024 {
+                    try flushChunk()
+                }
+            }
+            try flushChunk()
+        } catch let error as UpdateError {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
         } catch {
+            try? FileManager.default.removeItem(at: destination)
             throw UpdateError.downloadFailed(error.localizedDescription)
         }
+
+        guard totalBytes > 0 else {
+            try? FileManager.default.removeItem(at: destination)
+            throw UpdateError.downloadFailed("下载结果为空")
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private static func sha256(of url: URL) -> String {
@@ -432,6 +499,13 @@ public enum UpdateInstaller {
         guard info["CFBundleIdentifier"] as? String
             == "io.github.notochen.auleum" else {
             throw UpdateError.invalidBundle("Bundle ID 不匹配")
+        }
+        guard info["CFBundleExecutable"] as? String == "auleumd" else {
+            throw UpdateError.invalidBundle("可执行文件名不匹配")
+        }
+        let executableURL = app.appendingPathComponent("Contents/MacOS/auleumd")
+        guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
+            throw UpdateError.invalidBundle("缺少可执行文件 auleumd")
         }
         guard let rawVersion = info["CFBundleShortVersionString"] as? String,
               let version = UpdateVersion(rawVersion),

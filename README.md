@@ -124,7 +124,8 @@ auleumctl doctor                    # 权限 / 屏 / gamma / tap / 快捷键 / T
 auleumctl remote on|off|auto        # 远程兼容：手动开 / 手动关 / 回到自动识别
 auleumctl remote status             # 远程兼容状态、检测到的远控工具与输入计数
 
-auleumctl capture --out shot.png [--all | --display-id 1 | --region x,y,w,h] [--cursor]
+auleumctl windows                   # 列出可单独截取的应用窗口（CGWindowID）
+auleumctl capture --out shot.png [--all | --display-id 1 | --region x,y,w,h | --window ID | --app NAME] [--cursor]
 auleumctl record start --out rec.mp4 [--fps 30] [--bitrate 8000000]
 auleumctl record stop
 

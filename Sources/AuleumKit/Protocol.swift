@@ -25,13 +25,20 @@ public struct ControlRequest: Codable {
     public var scene: String?
     /// 远程兼容模式动作：on / off / auto / status。
     public var remote: String?
+    /// 窗口级截图目标 CGWindowID。
+    public var windowID: UInt32?
+    /// 应用级截图目标（应用名或 bundle identifier）。
+    public var app: String?
+    /// 查询条数上限（如 audit）。
+    public var limit: Int?
 
     public init(cmd: String, out: String? = nil, display: Int? = nil, displayID: UInt32? = nil,
                 duration: Double? = nil,
                 cursor: Bool? = nil, region: String? = nil, allDisplays: Bool? = nil,
                 fps: Int? = nil, bitrate: Int? = nil, client: String? = nil,
                 minutes: Int? = nil, scene: String? = nil,
-                remote: String? = nil) {
+                remote: String? = nil, windowID: UInt32? = nil, app: String? = nil,
+                limit: Int? = nil) {
         self.cmd = cmd
         self.out = out
         self.display = display
@@ -46,6 +53,9 @@ public struct ControlRequest: Codable {
         self.minutes = minutes
         self.scene = scene
         self.remote = remote
+        self.windowID = windowID
+        self.app = app
+        self.limit = limit
     }
 }
 

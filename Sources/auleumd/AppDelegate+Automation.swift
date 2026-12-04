@@ -48,12 +48,16 @@ extension AppDelegate {
                 }
             }
         } else if scheduleWasInside {
-            scheduleWasInside = false
+            // 锁屏/睡眠/认证期间不消耗自动退幕窗口，等回到活跃幕帘态再处理。
             if config.scheduleAutoExit,
                veilOn,
                sessionTrigger == .schedule {
+                guard state == .active, !sessionInactive, !systemAsleep else { return }
+                scheduleWasInside = false
                 audit.write("schedule_window_ended", [:])
                 requestExit(trigger: .schedule)
+            } else {
+                scheduleWasInside = false
             }
         }
 

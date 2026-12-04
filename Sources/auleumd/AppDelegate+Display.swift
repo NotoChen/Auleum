@@ -3,6 +3,7 @@ import AuleumKit
 
 extension AppDelegate {
     @objc func screensChanged() {
+        sentinel?.refreshDisplays()
         guard veilOn, !sessionInactive, !systemAsleep else { return }
         let screens = ScreenInventory.current()
         guard !screens.isEmpty else {
@@ -31,6 +32,9 @@ extension AppDelegate {
                 ])
                 cancelAuthentication()
             } else {
+                if authMethod == .password {
+                    shield.revealCursorForAuth()
+                }
                 // 卡片以当前主屏为中心；显示器变化后重新摆一次。
                 authCard?.show()
             }

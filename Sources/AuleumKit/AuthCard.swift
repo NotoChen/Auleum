@@ -49,7 +49,7 @@ public final class AuthCard {
         window.contentView = card
 
         let overline = Self.label(
-            "Auleum · 幕帘已开启",
+            "\(AuleumBrand.displayName) · 保护已开启",
             font: .systemFont(ofSize: 11, weight: .medium),
             color: NSColor(calibratedRed: 0.78, green: 0.55, blue: 0.38, alpha: 0.95)
         )
@@ -112,8 +112,18 @@ public final class AuthCard {
         )
     }
 
+    deinit {
+        close()
+    }
+
     public func show() {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let primaryScreen = NSScreen.screens.first { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                return false
+            }
+            return CGDisplayIsMain(CGDirectDisplayID(id.uint32Value)) != 0
+        }
+        guard let screen = primaryScreen ?? NSScreen.screens.first else { return }
         let frame = screen.frame
         window.setFrameOrigin(NSPoint(
             x: frame.midX - window.frame.width / 2,

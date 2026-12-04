@@ -108,6 +108,7 @@ public final class ControlServer {
 
     private let path: String
     private var listenFD: Int32 = -1
+    private var acceptSource: DispatchSourceRead?
     private let stateLock = NSLock()
     private let acceptQueue = DispatchQueue(label: "io.github.notochen.auleum.control.accept")
     private let clientQueue = DispatchQueue(
@@ -115,11 +116,16 @@ public final class ControlServer {
         qos: .userInitiated,
         attributes: .concurrent
     )
+    private let readSlots = DispatchSemaphore(value: 32)
     private let clientSlots = DispatchSemaphore(value: 16)
     private var handler: Handler?
 
     public init(path: String = Paths.socketURL.path) {
         self.path = path
+    }
+
+    deinit {
+        stop()
     }
 
     public func start(handler: @escaping Handler) throws {
@@ -143,6 +149,11 @@ public final class ControlServer {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw ControlError.socket("socket() 失败")
+        }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        let currentFlags = fcntl(fd, F_GETFL, 0)
+        if currentFlags >= 0 {
+            _ = fcntl(fd, F_SETFL, currentFlags | O_NONBLOCK)
         }
         configureSocket(fd, receiveSeconds: 5, sendSeconds: 30)
 
@@ -171,48 +182,61 @@ public final class ControlServer {
             throw ControlError.socket("listen() 失败")
         }
 
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
+        source.setEventHandler { [weak self] in
+            self?.acceptPendingConnections(listenFD: fd)
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+
         stateLock.lock()
         listenFD = fd
+        acceptSource = source
         stateLock.unlock()
-        acceptQueue.async { [weak self] in self?.acceptLoop() }
+        source.resume()
     }
 
     public func stop() {
         stateLock.lock()
         let fd = listenFD
+        let source = acceptSource
         listenFD = -1
+        acceptSource = nil
         stateLock.unlock()
 
         guard fd >= 0 else { return }
-        // shutdown 先唤醒阻塞在 accept 上的队列，再 close。直接 close 既不能
-        // 可靠唤醒 accept，又可能让刚被关闭的 fd 号被复用后误用。
-        _ = shutdown(fd, SHUT_RD)
-        close(fd)
+        if let source {
+            source.cancel()
+        } else {
+            close(fd)
+        }
         unlink(path)
     }
 
-    private func acceptLoop() {
+    private func acceptPendingConnections(listenFD fd: Int32) {
         while true {
-            stateLock.lock()
-            let fd = listenFD
-            stateLock.unlock()
-            guard fd >= 0 else { return }
-
             let client = accept(fd, nil, nil)
             if client < 0 {
                 if errno == EINTR { continue }
-                stateLock.lock()
-                let stopped = listenFD < 0
-                stateLock.unlock()
-                if stopped || errno == EBADF { return }
-                usleep(10_000)
-                continue
+                if errno == EAGAIN || errno == EWOULDBLOCK { return }
+                return
+            }
+            _ = fcntl(client, F_SETFD, FD_CLOEXEC)
+            // macOS 的 accept() 会继承监听 socket 的 O_NONBLOCK；客户端读写走阻塞超时模型，
+            // 必须清掉 O_NONBLOCK，避免大响应写满缓冲区时 EAGAIN 中断。
+            let clientFlags = fcntl(client, F_GETFL, 0)
+            if clientFlags >= 0, (clientFlags & O_NONBLOCK) != 0 {
+                _ = fcntl(client, F_SETFL, clientFlags & ~O_NONBLOCK)
             }
 
-            clientSlots.wait()
-            let slots = clientSlots
+            guard readSlots.wait(timeout: .now()) == .success else {
+                close(client)
+                continue
+            }
+            let rSlots = readSlots
             clientQueue.async { [weak self] in
-                defer { slots.signal() }
+                defer { rSlots.signal() }
                 guard let self else {
                     close(client)
                     return
@@ -221,6 +245,10 @@ public final class ControlServer {
             }
         }
     }
+
+    private static let peerAwareCommands: Set<String> = [
+        "capture", "record_start", "status", "windows",
+    ]
 
     private func serve(_ client: Int32) {
         defer { close(client) }
@@ -235,12 +263,28 @@ public final class ControlServer {
         guard let line = readControlLine(
             fd: client,
             maxBytes: controlMaxRequestBytes,
-            deadline: Date().addingTimeInterval(10)
+            deadline: Date().addingTimeInterval(5)
         ),
               let handler else { return }
         let request = (try? JSONDecoder().decode(ControlRequest.self, from: line))
             ?? ControlRequest(cmd: "invalid")
-        let response = handler(request, ProcessPeerResolver.peerIdentity(fd: client))
+
+        // `panic` 绕过慢命令并发槽，确保即使 16 个截图/录屏阻塞也能立刻应急撤幕。
+        let acquiredWorkSlot: Bool
+        if request.cmd == "panic" {
+            acquiredWorkSlot = false
+        } else {
+            clientSlots.wait()
+            acquiredWorkSlot = true
+        }
+        defer {
+            if acquiredWorkSlot { clientSlots.signal() }
+        }
+
+        let peer: ProcessPeer? = Self.peerAwareCommands.contains(request.cmd)
+            ? ProcessPeerResolver.peerIdentity(fd: client)
+            : nil
+        let response = handler(request, peer)
 
         guard var output = try? JSONEncoder().encode(response) else { return }
         output.append(0x0A)

@@ -353,7 +353,7 @@ final class AuleumButton: NSButton {
     }
 
     override func highlight(_ flag: Bool) {
-        alphaValue = flag ? 0.76 : 1
+        alphaValue = isEnabled ? (flag ? 0.76 : 1) : 0.45
     }
 
     func setTitle(_ title: String) {
@@ -436,8 +436,12 @@ final class AuleumIconButton: NSButton {
         updateAppearance()
     }
 
+    override var isEnabled: Bool {
+        didSet { alphaValue = isEnabled ? 1 : 0.45 }
+    }
+
     override func highlight(_ flag: Bool) {
-        alphaValue = flag ? 0.68 : 1
+        alphaValue = isEnabled ? (flag ? 0.68 : 1) : 0.45
     }
 
     private func updateAppearance() {

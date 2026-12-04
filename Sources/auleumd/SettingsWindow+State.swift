@@ -13,7 +13,7 @@ extension SettingsWindowController {
             : .off
         remoteAutoSwitch.state = config.remoteAutoDetectEnabled ? .on : .off
         updateRemoteControls()
-        launchAtLoginInitial = LaunchAgent.status().installed
+        launchAtLoginInitial = LaunchAgent.isInstalled
         launchAtLoginSwitch.state = launchAtLoginInitial ? .on : .off
         autoUpdateCheckSwitch.state = config.automaticUpdateChecksEnabled
             ? .on
@@ -186,10 +186,17 @@ extension SettingsWindowController {
             1440,
             max(0, Int(protectionMinutesField.value.rounded()))
         )
-        commitSceneProfile()
+        // 纯读取：不在 draftConfig() 里就地修改 sceneProfiles，避免高频检查产生副作用。
         var sceneOverrides: [String: AuleumSceneProfile] = [:]
         for scene in AuleumScene.allCases {
-            let profile = sceneProfiles[scene] ?? scene.defaultProfile
+            let profile: AuleumSceneProfile
+            if scene == selectedScene {
+                profile = AuleumSceneProfile(
+                    protectionMinutes: Int(sceneMinuteField.value.rounded())
+                )
+            } else {
+                profile = sceneProfiles[scene] ?? scene.defaultProfile
+            }
             if profile != scene.defaultProfile {
                 sceneOverrides[scene.rawValue] = profile
             }
@@ -256,7 +263,14 @@ extension SettingsWindowController {
             return false
         }
 
+        commitSceneProfile()
         let updated = draftConfig()
+
+        // 先落盘配置再变更 LaunchAgent：避免配置保存失败时 plist 已被误删。
+        if let error = updated.save() {
+            presentAlert(title: "设置保存失败", message: error)
+            return false
+        }
 
         let wantsLaunchAtLogin = launchAtLoginSwitch.state == .on
         var disabledManagedLaunchAgent = false
@@ -285,10 +299,6 @@ extension SettingsWindowController {
             }
         }
 
-        if let error = updated.save() {
-            presentAlert(title: "设置保存失败", message: error)
-            return false
-        }
         config = updated
         hasLoadedValues = true
         updateDirtyState()
@@ -333,15 +343,6 @@ extension SettingsWindowController {
             green: Double(color.greenComponent),
             blue: Double(color.blueComponent)
         ).hex
-    }
-
-    func sceneTint(_ scene: AuleumScene) -> NSColor {
-        switch scene {
-        case .away: return AuleumTheme.accent
-        case .meeting: return AuleumTheme.warning
-        case .guest: return AuleumTheme.success
-        case .focus: return AuleumTheme.focus
-        }
     }
 
     var selectedWeekdays: Int {

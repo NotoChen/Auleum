@@ -287,16 +287,26 @@ struct InputPolicyTests {
             origin: .deniedProcess,
             remoteMode: true
         ))
-        // Karabiner/pqrs 重映射的是本机物理键盘：允许发起退出验证，
-        // 但仍需通过 Touch ID/密码，不能绕过验证直接撤幕。
-        #expect(InputPolicy.canTriggerExitGesture(
+        // Karabiner/pqrs 重映射的是本机物理键盘：允许长按 Esc 退出，且 isLocalPhysical 为 true。
+        #expect(InputOrigin.physical.isLocalPhysical)
+        #expect(InputOrigin.deniedVirtualDevice.isLocalPhysical)
+        #expect(!InputOrigin.remoteProcess.isLocalPhysical)
+        #expect(disposition(
             origin: .deniedVirtualDevice,
-            remoteMode: false
-        ))
-        #expect(InputPolicy.canTriggerExitGesture(
+            rawEventType: CGEventType.keyDown.rawValue,
+            keyCode: 53
+        ) == .beginHold)
+        #expect(disposition(
             origin: .deniedVirtualDevice,
-            remoteMode: true
-        ))
+            rawEventType: CGEventType.keyUp.rawValue,
+            keyCode: 53
+        ) == .cancelHold)
+        #expect(InputPolicy.origin(
+            sourcePID: 0,
+            sourceStateID: 1,
+            isVirtualDevice: false,
+            isDeniedVirtualDevice: true
+        ) == .deniedVirtualDevice)
     }
 
     @Test("Disabled guard passes everything")
@@ -498,5 +508,15 @@ struct ReenableCircuitBreakerTests {
         reset = breaker.resetIfStable(at: start.addingTimeInterval(31))
         #expect(reset)
         #expect(!breaker.isTripped)
+    }
+
+    @Test("Backward clock jump does not falsely trigger double-Escape")
+    func backwardClockJumpDoesNotTriggerDoubleEscape() {
+        var recognizer = DoubleEscapeRecognizer()
+        let t1 = Date(timeIntervalSince1970: 1000)
+        let first = recognizer.registerDown(at: t1, window: 0.7)
+        let backward = recognizer.registerDown(at: t1.addingTimeInterval(-10), window: 0.7)
+        #expect(!first)
+        #expect(!backward)
     }
 }

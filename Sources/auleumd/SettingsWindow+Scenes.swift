@@ -142,6 +142,7 @@ extension SettingsWindowController {
     }
 
     func loadSelectedScene() {
+        sceneHotkeyButton.cancelRecording()
         guard let profile = sceneProfiles[selectedScene] else { return }
         sceneSelector.selectedSegment = AuleumScene.allCases.firstIndex(
             of: selectedScene
@@ -165,7 +166,6 @@ extension SettingsWindowController {
         let hotkey = sceneHotkeys[selectedScene] ?? selectedScene.defaultHotkey
         sceneResetButton.isEnabled = profile != selectedScene.defaultProfile
             || hotkey != selectedScene.defaultHotkey
-        sceneMinuteField.isEnabled = true
     }
 
     @objc func sceneSelectorChanged() {

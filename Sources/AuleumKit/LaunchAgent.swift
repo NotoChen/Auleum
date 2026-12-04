@@ -22,8 +22,13 @@ public enum LaunchAgent {
         public let executablePath: String?
     }
 
+    /// 快速检查是否已写入 LaunchAgent plist，不派生 launchctl 子进程（适合 UI 初始化）。
+    public static var isInstalled: Bool {
+        FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
     public static func status() -> Status {
-        Status(installed: FileManager.default.fileExists(atPath: plistURL.path),
+        Status(installed: isInstalled,
                loaded: isLoaded(),
                executablePath: installedExecutable())
     }
@@ -53,6 +58,7 @@ public enum LaunchAgent {
 
         let plist: [String: Any] = [
             "Label": label,
+            "AssociatedBundleIdentifiers": [label],
             "ProgramArguments": [executable],
             "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false],
@@ -117,7 +123,8 @@ public enum LaunchAgent {
     }
 
     /// 执行 launchctl，成功返回 nil，失败返回错误输出。
-    private static func runLaunchctl(_ args: [String]) -> String? {
+    /// 执行 launchctl，成功返回 nil，失败返回错误输出；带超时防止永久挂起。
+    private static func runLaunchctl(_ args: [String], timeout: TimeInterval = 10) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = args
@@ -129,10 +136,33 @@ public enum LaunchAgent {
         } catch {
             return "\(error)"
         }
-        // 先读到 EOF 再等待退出：launchctl 输出超过管道缓冲区时，
-        // 反过来先 waitUntilExit 会互相阻塞。
-        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        process.waitUntilExit()
-        return process.terminationStatus == 0 ? nil : output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outputLock = NSLock()
+        var outputData = Data()
+        let readGroup = DispatchGroup()
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            outputLock.lock()
+            outputData = data
+            outputLock.unlock()
+            readGroup.leave()
+        }
+        let exitDone = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exitDone.signal() }
+        if exitDone.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            _ = exitDone.wait(timeout: .now() + 1)
+            return "launchctl \(args.first ?? "") 超时"
+        }
+        _ = readGroup.wait(timeout: .now() + 2)
+        guard process.terminationStatus == 0 else {
+            outputLock.lock()
+            let data = outputData
+            outputLock.unlock()
+            let output = String(data: data, encoding: .utf8) ?? ""
+            let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "exit \(process.terminationStatus)" : trimmed
+        }
+        return nil
     }
 }

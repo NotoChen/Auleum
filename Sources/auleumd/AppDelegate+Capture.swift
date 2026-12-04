@@ -13,10 +13,79 @@ private enum CaptureOptionError: Error, CustomStringConvertible {
 }
 
 extension AppDelegate {
+    func listWindows(peer: ProcessPeer?) -> ControlResponse {
+        do {
+            let windows = try broker.listWindows()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let json = (try? encoder.encode(windows)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            return ControlResponse(
+                ok: true,
+                message: "找到 \(windows.count) 个可采集窗口",
+                data: [
+                    "count": "\(windows.count)",
+                    "windows": json,
+                ]
+            )
+        } catch {
+            return .failure("枚举窗口失败：\(error)")
+        }
+    }
+
     func capture(_ request: ControlRequest, peer: ProcessPeer?) -> ControlResponse {
         let caller = requestCaller(request, peer: peer)
         do {
             let options = try captureOptions(request)
+            if let windowID = request.windowID {
+                let out = request.out ?? defaultOutputURL(extension: "png").path
+                let result = try broker.screenshotWindow(
+                    to: URL(fileURLWithPath: out),
+                    windowID: windowID,
+                    options: options
+                )
+                let veilState = veilStateString()
+                audit.write("capture_window", [
+                    "path": out,
+                    "window_id": windowID,
+                    "width": result.width,
+                    "height": result.height,
+                    "cursor": options.cursor,
+                    "veil": veilState,
+                ].merging(callerAudit(request, peer: peer)) { _, new in new })
+                return ControlResponse(ok: true, message: "窗口截图已保存", data: [
+                    "path": out,
+                    "window_id": "\(windowID)",
+                    "width": "\(result.width)",
+                    "height": "\(result.height)",
+                    "sha256": result.sha256,
+                    "caller": caller ?? "unknown",
+                ])
+            }
+            if let appQuery = request.app {
+                let out = request.out ?? defaultOutputURL(extension: "png").path
+                let result = try broker.screenshotApp(
+                    to: URL(fileURLWithPath: out),
+                    query: appQuery,
+                    options: options
+                )
+                let veilState = veilStateString()
+                audit.write("capture_app", [
+                    "path": out,
+                    "app": appQuery,
+                    "width": result.width,
+                    "height": result.height,
+                    "cursor": options.cursor,
+                    "veil": veilState,
+                ].merging(callerAudit(request, peer: peer)) { _, new in new })
+                return ControlResponse(ok: true, message: "应用窗口截图已保存", data: [
+                    "path": out,
+                    "app": appQuery,
+                    "width": "\(result.width)",
+                    "height": "\(result.height)",
+                    "sha256": result.sha256,
+                    "caller": caller ?? "unknown",
+                ])
+            }
             if request.allDisplays == true {
                 let fallback = defaultOutputURL(extension: "png").deletingLastPathComponent()
                 let dir = request.out.map { URL(fileURLWithPath: $0).deletingLastPathComponent() } ?? fallback
@@ -104,7 +173,6 @@ extension AppDelegate {
             ].merging(callerAudit(request, peer: peer)) { _, new in new })
             // 控制面回调在并发队列上，录制元数据只能在主线程读写。
             onMain {
-                self.activeRecordingStartedAt = Date()
                 self.activeRecordingClient = caller
                 self.updateStatusItem()
             }
@@ -130,7 +198,6 @@ extension AppDelegate {
             // 帧数随 stop 返回，不会和下一段录制的计数混淆。
             return onMain {
                 let client = self.activeRecordingClient
-                self.activeRecordingStartedAt = nil
                 self.activeRecordingClient = nil
                 self.updateStatusItem()
                 self.audit.write("record_stop", [

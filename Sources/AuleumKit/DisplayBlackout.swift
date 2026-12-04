@@ -21,29 +21,37 @@ protocol GammaControlling {
     func restoreAll()
 }
 
-struct SystemGamma: GammaControlling {
+final class SystemGamma: GammaControlling {
     /// 真实显示器常见 256/1024 个采样点。读取容量不能按 256 截断，
     /// 否则撤幕时会把原始色表按较低分辨率写回，留下可见色偏。
     private static let sampleCapacity = 4096
+    /// 8-bit LUT 的最小步长约 1/255 ≈ 0.00392；留一点余量避免非纯黑幕帘色误判，
+    /// 同时仍然远小于正常色表的斜率差异。
+    static let uniformTolerance: CGGammaValue = 0.006
+
+    private let lock = NSLock()
+    private var readRed = [CGGammaValue](repeating: 0, count: sampleCapacity)
+    private var readGreen = [CGGammaValue](repeating: 0, count: sampleCapacity)
+    private var readBlue = [CGGammaValue](repeating: 0, count: sampleCapacity)
 
     func read(_ displayID: CGDirectDisplayID) -> GammaTable? {
-        var red = [CGGammaValue](repeating: 1, count: Self.sampleCapacity)
-        var green = red
-        var blue = red
+        lock.lock()
+        defer { lock.unlock() }
         var count: UInt32 = 0
         let result = CGGetDisplayTransferByTable(
             displayID,
             UInt32(Self.sampleCapacity),
-            &red,
-            &green,
-            &blue,
+            &readRed,
+            &readGreen,
+            &readBlue,
             &count
         )
         guard result == .success, count > 0, count <= UInt32(Self.sampleCapacity) else { return nil }
+        let n = Int(count)
         return GammaTable(
-            red: Array(red.prefix(Int(count))),
-            green: Array(green.prefix(Int(count))),
-            blue: Array(blue.prefix(Int(count))),
+            red: Array(readRed.prefix(n)),
+            green: Array(readGreen.prefix(n)),
+            blue: Array(readBlue.prefix(n)),
             count: count
         )
     }
@@ -74,11 +82,31 @@ struct SystemGamma: GammaControlling {
     }
 
     func isUniform(_ displayID: CGDirectDisplayID, color: AuleumColor) -> Bool {
-        guard let table = read(displayID), table.count > 0 else { return false }
-        let tolerance: CGGammaValue = 0.003
-        return table.red.allSatisfy { abs($0 - CGGammaValue(color.red)) <= tolerance }
-            && table.green.allSatisfy { abs($0 - CGGammaValue(color.green)) <= tolerance }
-            && table.blue.allSatisfy { abs($0 - CGGammaValue(color.blue)) <= tolerance }
+        lock.lock()
+        defer { lock.unlock() }
+        var count: UInt32 = 0
+        let result = CGGetDisplayTransferByTable(
+            displayID,
+            UInt32(Self.sampleCapacity),
+            &readRed,
+            &readGreen,
+            &readBlue,
+            &count
+        )
+        guard result == .success, count > 0, count <= UInt32(Self.sampleCapacity) else { return false }
+        let n = Int(count)
+        let r = CGGammaValue(color.red)
+        let g = CGGammaValue(color.green)
+        let b = CGGammaValue(color.blue)
+        let tolerance = Self.uniformTolerance
+        for i in 0..<n {
+            if abs(readRed[i] - r) > tolerance
+                || abs(readGreen[i] - g) > tolerance
+                || abs(readBlue[i] - b) > tolerance {
+                return false
+            }
+        }
+        return true
     }
 
     func restoreAll() {
@@ -142,13 +170,15 @@ final class DisplayBlackout {
     }
 
     /// macOS 在唤醒/显示器重配后会重置 gamma，定时检查并按需重涂。
+    /// 某块屏无法维持统一色表时从 `blackedDisplayIDs` 移除，让上层能准确识别缺失屏幕。
     @discardableResult
     func refresh() -> Bool {
         var allBlack = true
-        for displayID in blackedDisplayIDs where !gamma.isUniform(displayID, color: activeColor) {
+        for displayID in Array(blackedDisplayIDs) where !gamma.isUniform(displayID, color: activeColor) {
             let count = savedTables[displayID]?.count ?? 0
             _ = gamma.setUniform(displayID, sampleCount: count, color: activeColor)
             if !gamma.isUniform(displayID, color: activeColor) {
+                blackedDisplayIDs.remove(displayID)
                 allBlack = false
             }
         }
@@ -156,20 +186,29 @@ final class DisplayBlackout {
     }
 
     /// 不把屏幕变黑，只做一次“读原表并用同一张表写回”的能力探测。
-    /// 用于 doctor 判断当前显示器是否支持输出层黑幕。
+    /// 用于 doctor 判断当前显示器是否支持输出层黑幕；探测后归还 ColorSync 控制权。
     static func supportsBlackout(_ displayID: CGDirectDisplayID) -> Bool {
         let gamma = SystemGamma()
         guard let table = gamma.read(displayID) else { return false }
-        return gamma.set(table, for: displayID)
+        let ok = gamma.set(table, for: displayID)
+        if ok {
+            gamma.restoreAll()
+        }
+        return ok
     }
 
     func restoreAll() {
+        let hadBlackout = !blackedDisplayIDs.isEmpty || !savedTables.isEmpty
         for displayID in Array(blackedDisplayIDs) {
             restore(displayID)
         }
         savedTables.removeAll()
         blackedDisplayIDs.removeAll()
         activeColor = .black
+        if hadBlackout {
+            // 归还 ColorSync 控制权，避免 Night Shift / True Tone 在长驻进程下一直停住。
+            gamma.restoreAll()
+        }
     }
 
     private func restore(_ displayID: CGDirectDisplayID) {

@@ -199,6 +199,8 @@ enum ProcessEnvironment {
 
         var environment: [String: String] = [:]
         while offset < buffer.count {
+            // envp 末尾由一个空字符串（单个 NUL）终止，后面是内核 apple[] 辅助项。
+            if buffer[offset] == 0 { break }
             let start = offset
             skipString(in: buffer, offset: &offset)
             guard offset > start else { break }

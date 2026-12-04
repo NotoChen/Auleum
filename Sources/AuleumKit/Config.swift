@@ -74,14 +74,23 @@ public struct AuleumConfig: Codable, Equatable {
                 automaticUpdateInstallsEnabled: Bool = true,
                 remoteCompatibilityEnabled: Bool = true,
                 remoteAutoDetectEnabled: Bool = true) {
-        self.holdToAuthSeconds = holdToAuthSeconds
-        self.doubleEscapeSeconds = doubleEscapeSeconds
-        self.safetyTimeoutSeconds = safetyTimeoutSeconds
+        self.holdToAuthSeconds = Self.clamp(holdToAuthSeconds, 0.5...5.0, fallback: 2.0)
+        self.doubleEscapeSeconds = Self.clamp(doubleEscapeSeconds, 0.2...2.0, fallback: 0.7)
+        self.safetyTimeoutSeconds = Self.clamp(safetyTimeoutSeconds, 0...86_400, fallback: 0)
         self.hideCursorDuringVeil = hideCursorDuringVeil
         self.allowPasswordFallback = allowPasswordFallback
         self.veilColor = AuleumColor(hex: veilColor)?.hex ?? AuleumColor.black.hex
-        self.hotkeyKeyCode = hotkeyKeyCode
-        self.hotkeyModifiers = hotkeyModifiers
+        let binding = HotkeyBinding(
+            keyCode: hotkeyKeyCode,
+            modifiers: CGEventFlags(rawValue: hotkeyModifiers)
+        )
+        if binding.isValid {
+            self.hotkeyKeyCode = binding.keyCode
+            self.hotkeyModifiers = binding.modifiers.rawValue
+        } else {
+            self.hotkeyKeyCode = HotkeyPolicy.keyCode
+            self.hotkeyModifiers = HotkeyPolicy.modifiers.rawValue
+        }
         self.sceneHotkeys = Self.sanitizeSceneHotkeys(sceneHotkeys)
         self.hasShownOnboarding = hasShownOnboarding
         self.idleAutoVeilEnabled = idleAutoVeilEnabled
@@ -308,9 +317,16 @@ public struct AuleumConfig: Codable, Equatable {
 
     public static let `default` = AuleumConfig()
 
+    private static let loadIssueLock = NSLock()
+    private static var _lastLoadIssue: String?
+
     /// 最近一次 `load()` 发现的问题。配置损坏时不静默丢弃用户设置，
     /// 而是备份原文件并在状态/自检里报告。
-    public private(set) static var lastLoadIssue: String?
+    public static var lastLoadIssue: String? {
+        loadIssueLock.lock()
+        defer { loadIssueLock.unlock() }
+        return _lastLoadIssue
+    }
 
     public struct LoadResult {
         public let config: AuleumConfig
@@ -319,7 +335,9 @@ public struct AuleumConfig: Codable, Equatable {
 
     public static func load() -> AuleumConfig {
         let result = loadResult()
-        lastLoadIssue = result.issue
+        loadIssueLock.lock()
+        _lastLoadIssue = result.issue
+        loadIssueLock.unlock()
         return result.config
     }
 
@@ -378,11 +396,7 @@ public struct AuleumConfig: Codable, Equatable {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
             let data = try enc.encode(self)
-            try data.write(to: Paths.configURL, options: .atomic)
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: Paths.configURL.path
-            )
+            try CaptureBroker.writePrivateFileAtomically(data, to: Paths.configURL)
             return nil
         } catch {
             return "写入 \(Paths.configURL.path) 失败：\(error)"
