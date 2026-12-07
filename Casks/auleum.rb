@@ -9,7 +9,7 @@ cask "auleum" do
   homepage "https://github.com/NotoChen/Auleum"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "Auleum.app"
   binary "#{appdir}/Auleum.app/Contents/MacOS/auleumctl"
