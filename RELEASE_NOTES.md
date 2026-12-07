@@ -1,43 +1,41 @@
-# 幕帘（Auleum）0.1.0
+# 幕帘（Auleum）0.1.1
 
 幕帘（Auleum）是一个 macOS 菜单栏可见性开关：它用输出层 gamma 纯色盖住显示器，拦下物理键鼠，但让拥有录屏权限的 Agent 继续通过 ScreenCaptureKit 截图、录屏和合成输入。
 
 ## 下载
 
-- `Auleum-0.1.0.dmg`：推荐安装包。
-- `Auleum-0.1.0.zip`：应用压缩包（供内置自动更新与手动解压使用）。
+- `Auleum-0.1.1.dmg`：推荐安装包。
+- `Auleum-0.1.1.zip`：应用压缩包（供内置自动更新与手动解压使用）。
 - `*.sha256`：对应单个产物的 SHA-256。
-- `Auleum-0.1.0.SHA256SUMS`：zip 与 DMG 的合并校验清单。
+- `Auleum-0.1.1.SHA256SUMS`：zip 与 DMG 的合并校验清单。
 
 要求 macOS 14 或更高版本。当前使用 ad-hoc 签名，没有 Apple Developer ID 公证。
 
-## 首次打开
+## 首次打开（macOS 15+）
 
 首次打开可能在 Gatekeeper 处被拦截，二选一：
 
-1. 在 Finder 中右键「幕帘」（`Auleum.app`），选择「打开」。
-2. 放入 `/Applications` 后执行：
+1. 放入 `/Applications` 后在终端清除隔离标记（推荐）：
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Auleum.app
 ```
 
-首次启动后，在「系统设置 → 隐私与安全性」勾选「幕帘」的**录屏与系统录音**和**设备控制和数据访问**（旧版 macOS 为「辅助功能」）。
+2. 尝试双击打开一次后，前往「系统设置 → 隐私与安全性」底部点击「仍要打开」。
 
-## 0.1.0 更新亮点
+首次启动后，在「系统设置 → 隐私与安全性」授权「幕帘」的**设备控制和数据访问**（旧版 macOS 为「辅助功能」）和**录屏与系统录音**——两项授权均**无需重启主程序**。
 
-### 新特性
+## 0.1.1 更新亮点
 
-- **中文显示名「幕帘」**：系统（Finder、Spotlight、登录项、权限列表）和应用界面统一显示为「幕帘」，底层 `Auleum.app`、CLI 与配置完全向后兼容。
-- **远程控制兼容 + 按需激活**：支持 UU 远程、向日葵、AnyDesk、RustDesk、ToDesk、Parsec、屏幕共享等；默认「仅远控输入时激活」，后台常驻远控服务平时不削弱本机手势拦截与指针隐藏，收到第一帧远控输入立即生效，5 分钟无远控输入自动回落。
-- **多屏按屏选择遮挡范围**：设置页可按显示器独立勾选参与遮挡的屏幕（纯 gamma），`auleumctl on/protect/scene` 支持 `--display-id <ID>`。
-- **窗口 / 应用级截图与录屏**：新增 `auleumctl windows`、`auleumctl capture --window/--app`、`auleumctl record start --window/--app`，幕帘开启期间 Agent 可直接采集单个应用窗口；`capture --all` 改为并发采集。
-- **保护统计摘要**：状态面板与 `auleumctl status` 展示累计保护时长、会话次数与物理误触拦截次数。
+### 权限体验与架构
 
-### 核心修复与架构优化
+- **录屏授权免重启**：ScreenCaptureKit 截图、录屏和窗口枚举迁移至独立按需助手，系统权限列表统一显示为「幕帘」，授权时不再触发「退出并重新打开」，主程序全程不中断。
+- **核心防窥与录屏解耦**：仅授「辅助功能」即可立即开启 gamma 防窥与物理键鼠拦截；录屏权限仅影响内置 `capture / record / windows`。
 
-- 回归纯输出层 gamma 幕帘，移除会触发窗口遮挡导致 Chromium/WebKit 暂停合成的覆盖窗口。
-- `InputGuard` 迁至独立高优先级 `CFRunLoop` 线程，5 个快捷键合并为单个 `GlobalHotkeyDispatcher` 事件 tap；补拦亮度/媒体/功能键，修复 Karabiner 长按 Esc 与 Touch ID 路由。
-- 修复 `Shield` 副屏失败误撤健康屏、撤幕后 Night Shift / True Tone 冻结、认证层层级偏低与切层闪露、4Hz 堆分配抖动。
-- `ControlServer` 改 `DispatchSource` + `panic` 快通道；补全 `O_CLOEXEC` / `POSIX_SPAWN_CLOEXEC_DEFAULT`；自动更新加 3xx 域名拦截、ETag/304、流式 SHA-256、修复 `ps` 判定与 `launchctl kickstart`。
-- 修复 `Recorder` 停止期误杀与 writer 状态风险、`AuditLog` 流式校验与 20MB 轮转、`PermissionWindow` 定时器泄漏、`HealthWatchdog` 跨线程竞态、锁屏期认证误触发及 `SettingsWindow` 事件驱动重构。
+### 稳定性、性能与体验修复
+
+- 修复独立助手模式下窗口/应用级截图与录屏的 30 秒主线程死锁、多屏坐标系缩放错位、异常停录无通知、MP4 收尾截断与主程序窗口漏排除。
+- 加固 `CaptureHelperClient` 录制会话状态机与 FD 原子关闭，自动清除同步助手的隔离标记并清理残留临时文件。
+- 缓存近期会话统计，消除状态面板打开时主线程每秒读取 2 MB 审计日志；减少设置页与引导浮窗对助手的无谓轮询；状态面板支持「检查更新 / 远程兼容」就地反馈、部分屏遮挡提示与菜单栏状态徽点。
+- 修复 `InputGuard` 修饰键切换误放行与热路径锁竞争、`HealthWatchdog` 后台线程 `deinit` 定时器泄漏、`UpdateInstaller` 软链与 LaunchAgent 匹配校验、`SettingsWindow` 重开覆盖外部配置等问题。
+- 构建脚本改为单次并行 `swift build -c release` 并精简助手图标、支持原子安装与打包前严格签名校验。

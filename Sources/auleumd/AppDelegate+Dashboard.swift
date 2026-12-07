@@ -107,7 +107,17 @@ extension AppDelegate {
                     break
                 }
             }
-            let image = AuleumGlyph.image()
+            let badgeState: AuleumGlyph.BadgeState
+            if self.veilOn && self.veilDegraded {
+                badgeState = .degraded
+            } else if self.captureService.isRecording {
+                badgeState = .recording
+            } else if self.veilOn || self.authPending {
+                badgeState = .active
+            } else {
+                badgeState = .idle
+            }
+            let image = AuleumGlyph.image(state: badgeState)
             image.accessibilityDescription = tooltip
             self.statusItem?.button?.image = image
             self.statusItem?.button?.imagePosition = .imageOnly
@@ -214,6 +224,8 @@ extension AppDelegate {
         let elapsed = sessionStartedAt.map { Date().timeIntervalSince($0) } ?? 0
         let recording = captureService.recordingSnapshot().isRecording
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        let totalDisplays = NSScreen.screens.count
+        let coveredDisplays = veilOn ? shield.coveredDisplayIDs.count : totalDisplays
         return DashboardSnapshot(
             veilState: state,
             authMethod: authPending ? authMethod : nil,
@@ -247,7 +259,9 @@ extension AppDelegate {
                 .map(\.displayName)
                 .sorted(),
             remoteCompatibilityEnabled: config.remoteCompatibilityEnabled,
-            sessionSummary: AuditLog.recentSessionSummary()
+            sessionSummary: cachedSessionSummary,
+            coveredDisplayCount: coveredDisplays,
+            totalDisplayCount: totalDisplays
         )
     }
 

@@ -135,18 +135,62 @@ public final class CaptureBroker {
         }
     }
 
-    /// 枚举当前可采集的普通应用窗口（排除本进程窗口），供 Agent 定位 `--window` / `--app`。
+    public static let selfExcludedBundleIDs: Set<String> = [
+        "io.github.notochen.auleum",
+        CaptureHelperClient.helperBundleIdentifier,
+    ]
+
+    static func isSelfApplication(pid: Int32, bundleID: String, currentPID: Int32 = getpid()) -> Bool {
+        if pid == currentPID { return true }
+        return selfExcludedBundleIDs.contains(bundleID)
+    }
+
+    static func displayScale(forWindowFrame windowFrame: CGRect,
+                             displays: [(bounds: CGRect, scale: CGFloat)]) -> CGFloat {
+        var bestArea: CGFloat = 0
+        var bestScale: CGFloat?
+        for item in displays {
+            let intersection = item.bounds.intersection(windowFrame)
+            guard !intersection.isNull, !intersection.isEmpty else { continue }
+            let area = intersection.width * intersection.height
+            if area > bestArea {
+                bestArea = area
+                bestScale = item.scale
+            }
+        }
+        return bestScale ?? displays.first?.scale ?? 2.0
+    }
+
+    private static func activeDisplayBoundsAndScales() -> [(bounds: CGRect, scale: CGFloat)] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
+            return []
+        }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else {
+            return []
+        }
+        return ids.prefix(Int(count)).map { id in
+            let bounds = CGDisplayBounds(id)
+            var scale: CGFloat = 2.0
+            if let mode = CGDisplayCopyDisplayMode(id), mode.width > 0 {
+                scale = max(1.0, CGFloat(mode.pixelWidth) / CGFloat(mode.width))
+            }
+            return (bounds: bounds, scale: scale)
+        }
+    }
+
+    /// 枚举当前可采集的普通应用窗口（排除本应用与录屏助手窗口），供 Agent 定位 `--window` / `--app`。
     public func listWindows() throws -> [CaptureWindowInfo] {
         try sync {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             try Task.checkCancellation()
-            let selfPID = getpid()
             return content.windows.compactMap { window in
                 guard window.windowLayer == 0,
                       window.frame.width >= 20,
                       window.frame.height >= 20,
                       let app = window.owningApplication,
-                      app.processID != selfPID else {
+                      !Self.isSelfApplication(pid: app.processID, bundleID: app.bundleIdentifier) else {
                     return nil
                 }
                 return CaptureWindowInfo(
@@ -206,9 +250,13 @@ public final class CaptureBroker {
     private func resolveWindow(windowID: UInt32) async throws -> SCWindow {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         try Task.checkCancellation()
-        let selfPID = getpid()
-        guard let window = content.windows.first(where: {
-            $0.windowID == windowID && $0.owningApplication?.processID != selfPID
+        guard let window = content.windows.first(where: { window in
+            guard window.windowID == windowID else { return false }
+            if let app = window.owningApplication,
+               Self.isSelfApplication(pid: app.processID, bundleID: app.bundleIdentifier) {
+                return false
+            }
+            return true
         }) else {
             throw CaptureError.underlying("未找到窗口 ID \(windowID)")
         }
@@ -222,13 +270,12 @@ public final class CaptureBroker {
         }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         try Task.checkCancellation()
-        let selfPID = getpid()
         let candidates = content.windows.filter { window in
             guard window.windowLayer == 0,
                   window.frame.width >= 20,
                   window.frame.height >= 20,
                   let app = window.owningApplication,
-                  app.processID != selfPID else {
+                  !Self.isSelfApplication(pid: app.processID, bundleID: app.bundleIdentifier) else {
                 return false
             }
             let name = app.applicationName.lowercased()
@@ -246,11 +293,12 @@ public final class CaptureBroker {
 
     private func makeWindowFilter(window: SCWindow,
                                   options: CaptureOptions) throws -> (SCContentFilter, SCStreamConfiguration) {
-        let scale: CGFloat = resolveOnMain {
-            NSScreen.screens.first(where: { $0.frame.intersects(window.frame) })?.backingScaleFactor
-                ?? NSScreen.main?.backingScaleFactor
-                ?? 2.0
-        }
+        // 使用 CoreGraphics 全局坐标系直接匹配窗口所在屏幕与缩放因子，
+        // 避免在后台 Task 中回主线程（否则主线程阻塞等待时会死锁），同时避免 AppKit/CG 坐标系错位。
+        let scale = Self.displayScale(
+            forWindowFrame: window.frame,
+            displays: Self.activeDisplayBoundsAndScales()
+        )
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let cfg = SCStreamConfiguration()
         cfg.showsCursor = options.cursor
@@ -274,7 +322,9 @@ public final class CaptureBroker {
         guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else {
             throw CaptureError.noDisplay
         }
-        let own = content.applications.filter { $0.processID == getpid() }
+        let own = content.applications.filter {
+            Self.isSelfApplication(pid: $0.processID, bundleID: $0.bundleIdentifier)
+        }
         let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
 
         let cfg = SCStreamConfiguration()

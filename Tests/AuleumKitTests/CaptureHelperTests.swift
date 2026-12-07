@@ -95,4 +95,85 @@ struct CaptureHelperTests {
         #expect(back.fps == original.fps)
         #expect(back.bitrate == original.bitrate)
     }
+
+    @Test("syncExternalHelper strips quarantine xattr and detects nested resource changes")
+    func syncExternalHelperStripsQuarantineAndDetectsUpdates() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("auleum-sync-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+
+        let src = tmp.appendingPathComponent("Bundled/AuleumCapture.app", isDirectory: true)
+        let support = tmp.appendingPathComponent("Support", isDirectory: true)
+        let files: [(String, String)] = [
+            ("Contents/MacOS/auleum-capture", "bin-v1"),
+            ("Contents/Info.plist", "plist-v1"),
+            ("Contents/_CodeSignature/CodeResources", "sig-v1"),
+            ("Contents/Resources/AppIcon.icns", "icon-v1"),
+            ("Contents/Resources/zh_CN.lproj/InfoPlist.strings", "zh-cn-v1"),
+            ("Contents/Resources/zh-Hans.lproj/InfoPlist.strings", "zh-hans-v1"),
+            ("Contents/Resources/en.lproj/InfoPlist.strings", "en-v1"),
+        ]
+        for (rel, content) in files {
+            let url = src.appendingPathComponent(rel)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: url)
+        }
+
+        // 模拟从浏览器下载的 quarantine 扩展属性。
+        let qval = Array("0081;65000000;Safari;".utf8)
+        let execSrc = src.appendingPathComponent("Contents/MacOS/auleum-capture")
+        _ = setxattr(src.path, "com.apple.quarantine", qval, qval.count, 0, XATTR_NOFOLLOW)
+        _ = setxattr(execSrc.path, "com.apple.quarantine", qval, qval.count, 0, XATTR_NOFOLLOW)
+
+        let staged = CaptureHelperClient.syncExternalHelper(from: src, into: support)
+        #expect(staged != nil)
+        guard let staged else { return }
+
+        #expect(CaptureHelperClient.helperBundlesMatch(src, staged))
+        // 同步后的外部助手不得残留 com.apple.quarantine。
+        let stagedExec = staged.appendingPathComponent("Contents/MacOS/auleum-capture")
+        #expect(getxattr(staged.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) == -1)
+        #expect(getxattr(stagedExec.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) == -1)
+
+        // 修改 CodeResources 或 en.lproj 后应判定为不匹配并重新同步。
+        let enSrc = src.appendingPathComponent("Contents/Resources/en.lproj/InfoPlist.strings")
+        try Data("en-v2".utf8).write(to: enSrc)
+        #expect(!CaptureHelperClient.helperBundlesMatch(src, staged))
+
+        let resynced = CaptureHelperClient.syncExternalHelper(from: src, into: support)
+        #expect(resynced == staged)
+        #expect(CaptureHelperClient.helperBundlesMatch(src, staged))
+        let updatedEn = try String(
+            contentsOf: staged.appendingPathComponent("Contents/Resources/en.lproj/InfoPlist.strings"),
+            encoding: .utf8
+        )
+        #expect(updatedEn == "en-v2")
+    }
+
+    @Test("CaptureBroker excludes both main app and helper bundle IDs regardless of PID")
+    func selfApplicationExclusionByBundleID() {
+        #expect(CaptureBroker.isSelfApplication(pid: 9999, bundleID: "io.github.notochen.auleum", currentPID: 100))
+        #expect(CaptureBroker.isSelfApplication(pid: 9999, bundleID: "io.github.notochen.auleum.capture", currentPID: 100))
+        #expect(CaptureBroker.isSelfApplication(pid: 100, bundleID: "com.other.app", currentPID: 100))
+        #expect(!CaptureBroker.isSelfApplication(pid: 200, bundleID: "com.apple.Safari", currentPID: 100))
+    }
+
+    @Test("CaptureBroker displayScale picks display with largest CoreGraphics overlap")
+    func displayScaleCoreGraphicsOverlap() {
+        let displays: [(bounds: CGRect, scale: CGFloat)] = [
+            (CGRect(x: 0, y: 0, width: 1440, height: 900), 2.0),
+            (CGRect(x: 1440, y: 0, width: 1920, height: 1080), 1.0),
+        ]
+        // 跨屏窗口，大部分在 1x 外接屏上
+        let mostlyExternal = CGRect(x: 1400, y: 100, width: 800, height: 600)
+        #expect(CaptureBroker.displayScale(forWindowFrame: mostlyExternal, displays: displays) == 1.0)
+
+        // 完全在 2x 内置屏上
+        let onRetina = CGRect(x: 100, y: 100, width: 600, height: 400)
+        #expect(CaptureBroker.displayScale(forWindowFrame: onRetina, displays: displays) == 2.0)
+
+        // 屏幕外窗口回退第一块屏缩放
+        let offscreen = CGRect(x: 5000, y: 5000, width: 300, height: 200)
+        #expect(CaptureBroker.displayScale(forWindowFrame: offscreen, displays: displays) == 2.0)
+    }
 }

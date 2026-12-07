@@ -199,16 +199,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func reloadExternalConfig(_ latest: AuleumConfig) {
+        guard !hasUnsavedChanges else { return }
+        config = latest
+        hasLoadedValues = false
+    }
+
     func show() {
         // 没有未保存修改时重新读取一次配置：设置可能在别处（控制面、
-        // 场景保存、自启变更）被改过，旧值会让页面显示与实际不一致。
+        // 场景保存、自启变更、手工编辑 config.json）被改过，旧值会让页面显示与实际不一致。
         if !hasLoadedValues || !hasUnsavedChanges {
             loadValues()
             hasLoadedValues = true
         }
         refreshDisplays()
-        refreshPermissions()
-        startPermissionPolling()
+        refreshPermissions(forceHelper: selectedPage == .permissions)
+        updatePermissionPollingState()
         updateDirtyState()
         startKeyboardMonitor()
         if let window {
@@ -518,6 +524,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         ])
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        if page == .permissions {
+            refreshPermissions(forceHelper: !hasScreenRecording)
+        }
+        updatePermissionPollingState()
     }
 
     static var version: String {

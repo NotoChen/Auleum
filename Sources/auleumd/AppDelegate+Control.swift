@@ -87,11 +87,14 @@ extension AppDelegate {
             }
         case "status":
             let screenGranted = Permissions.hasScreenRecordingLive()
+            let summary = AuditLog.recentSessionSummary()
             return onMain {
-                self.status(
+                self.cachedSessionSummary = summary
+                return self.status(
                     caller: self.requestCaller(request, peer: peer),
                     peer: peer,
-                    screenRecordingGranted: screenGranted
+                    screenRecordingGranted: screenGranted,
+                    sessionSummary: summary
                 )
             }
         case "doctor":
@@ -119,7 +122,8 @@ extension AppDelegate {
     func status(
         caller: String? = nil,
         peer: ProcessPeer? = nil,
-        screenRecordingGranted: Bool? = nil
+        screenRecordingGranted: Bool? = nil,
+        sessionSummary: AuditLog.SessionSummary? = nil
     ) -> ControlResponse {
         let recording = captureService.recordingSnapshot()
         let inputStats = inputGuard.counters()
@@ -137,7 +141,7 @@ extension AppDelegate {
         let hotkeyActive = hotkeyDispatcher?.isActive == true
         let expectedSceneCount = AuleumScene.allCases.filter { config.sceneHotkey(for: $0).isValid }.count
         let sceneHotkeyActiveCount = hotkeyActive ? expectedSceneCount : 0
-        let summary = AuditLog.recentSessionSummary()
+        let summary = sessionSummary ?? cachedSessionSummary
         var data: [String: String] = [
             "veil": veilOn ? "on" : "off",
             "displays": "\(NSScreen.screens.count)",

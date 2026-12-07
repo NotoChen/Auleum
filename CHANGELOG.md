@@ -2,6 +2,16 @@
 
 本项目使用语义化版本号。0.x 版本仍可能调整配置字段和界面结构。
 
+## 0.1.1 — 2026-12-07
+
+### 权限体验与核心修复
+
+- **独立按需录屏助手（免重启授权）**：将 ScreenCaptureKit 截图、录屏与窗口枚举拆分到独立按需助手 `AuleumCapture.app`（运行时自动同步到 `~/Library/Application Support/Auleum/AuleumCapture.app` 并经 LaunchServices 拉起，拥有独立 TCC 归属，系统列表统一显示为「幕帘」），授权录屏权限时不再弹出「退出并重新打开」，主程序全程无需重启。
+- **核心防窥与录屏权限解耦**：开启/恢复 gamma 幕帘与物理键鼠拦截改为仅校验辅助功能权限，无需等待录屏权限即可立即防窥；`doctor` 与状态面板区分呈现防窥就绪与采集就绪。
+- **修复助手模式关键缺陷**：修复窗口/应用截图与录屏在助手主线程同步等待 `NSScreen` 引起的 30 秒死锁及多屏坐标系缩放错位；驱动助手 `RunLoop.main` 保证 `Recorder.onUnexpectedStop` 与 MP4 收尾完整送达；按 Bundle ID 排除主程序与助手自身窗口，避免设置/浮窗漏进截图与 `windows` 列表。
+- **并发与资源加固**：消除 `CaptureHelperClient` 录制会话 FD 二次关闭与并发启动竞态，支持停录回写帧数、自动清除同步助手的 `com.apple.quarantine` 并清扫残留 socket/staging；`InputGuard` 合并热路径锁并修复修饰键切换误放行；`HealthWatchdog` 修复后台线程 `deinit` 定时器泄漏；`UpdateInstaller` 修复软链路径与 LaunchAgent 匹配校验。
+- **性能与交互优化**：缓存最近会话统计，彻底消除状态面板开启时主线程 1 Hz 同步读取 2 MB 审计日志的卡顿；设置页与引导浮窗仅在需要时探测录屏权限；状态面板保留「检查更新 / 远程兼容」就地反馈并支持菜单栏状态徽点与部分遮挡提示；`Scripts/make_app.sh` 改为单次并行 `swift build -c release`（打包提速约 3 倍）并精简助手图标、原子安装；更新 macOS 15+ Gatekeeper 说明与全套文档。
+
 ## 0.1.0 — 2026-12-04
 
 ### 新特性与体验提升
@@ -67,4 +77,4 @@
 - 真实合盖行为仍取决于 macOS 电源策略和外接屏配置。
 - 目标系统为 macOS 14+；公开验证主要来自 Apple Silicon 和当前 macOS 版本。
 
-完整验证记录见 [README](README.md)。
+完整验证记录见 [docs/verification.md](docs/verification.md)。

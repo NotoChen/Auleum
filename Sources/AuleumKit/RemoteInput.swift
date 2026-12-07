@@ -180,6 +180,16 @@ public enum RemoteProcessPolicy {
     static func classify(rawPath path: String) -> (tool: RemoteTool?, isDenied: Bool) {
         let normalized = normalize(path)
         guard !normalized.isEmpty else { return (nil, false) }
+        return classifyNormalized(normalized)
+    }
+
+    /// `proc_pidpath` 返回的已是内核规范路径，直接小写切片即可，省去每秒数百次 NSString 桥接开销。
+    static func classifyCanonicalPath(_ path: String) -> (tool: RemoteTool?, isDenied: Bool) {
+        guard !path.isEmpty else { return (nil, false) }
+        return classifyNormalized(path.lowercased())
+    }
+
+    private static func classifyNormalized(_ normalized: String) -> (tool: RemoteTool?, isDenied: Bool) {
         let executable = executableName(normalized)
         if isDenied(normalizedPath: normalized, executable: executable) {
             return (nil, true)
@@ -387,7 +397,7 @@ public final class RemoteProcessRegistry: @unchecked Sendable {
                 decoding: pathBuffer.prefix(Int(length)),
                 as: UTF8.self
             )
-            let classified = RemoteProcessPolicy.classify(rawPath: path)
+            let classified = RemoteProcessPolicy.classifyCanonicalPath(path)
             if classified.isDenied {
                 deniedPIDs.insert(pid)
             } else if let tool = classified.tool {

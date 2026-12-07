@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var sessionAuthPrompts = 0
     var sessionAuthFailures = 0
     var activeRecordingClient: String?
+    var cachedSessionSummary: AuditLog.SessionSummary?
     /// 关闭开机自启后等待一次安全退出，让 launchd 卸载当前 job。
     var pendingManagedAgentTermination = false
 
@@ -146,7 +147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         remoteRegistry.onChange = { [weak self] _ in
             self?.refreshRemoteMode()
         }
-        remoteRegistry.start()
+        syncRemoteRegistryState()
+        CaptureHelperClient.warmUpAsync()
+        reloadSessionSummaryAsync()
 
         let version = Bundle.main.infoDictionary?[
             "CFBundleShortVersionString"
@@ -157,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return self.state.isOn
                 || self.state.isAuthenticating
                 || self.captureService.isRecordingBusy
+                || NSApp.modalWindow != nil
+                || (self.settingsWindow?.hasUnsavedChanges == true)
         }
         updates.isAutoCheckEnabled = { [weak self] in
             self?.config.automaticUpdateChecksEnabled ?? true
@@ -264,6 +269,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                     self?.showOnboarding()
                 }
+            }
+        }
+    }
+
+    /// 异步读取最近会话统计并缓存到主线程，避免 1 Hz 仪表盘与 `status` 在主线程同步扫描 2 MB 日志。
+    func reloadSessionSummaryAsync() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let summary = AuditLog.recentSessionSummary()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.cachedSessionSummary = summary
+                self.updateStatusItem()
             }
         }
     }

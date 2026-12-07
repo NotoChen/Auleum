@@ -111,7 +111,8 @@ func clientName(from parsed: ParsedArgs) -> String? {
 func daemonPath() -> String {
     let installed = "/Applications/Auleum.app/Contents/MacOS/auleumd"
     if FileManager.default.isExecutableFile(atPath: installed) { return installed }
-    let selfURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    let selfURL = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+        .resolvingSymlinksInPath()
     let sibling = selfURL.deletingLastPathComponent().appendingPathComponent("auleumd").path
     if FileManager.default.isExecutableFile(atPath: sibling) { return sibling }
     fail("找不到可执行的 auleumd（已检查 \(installed) 与 \(sibling)）")

@@ -236,12 +236,24 @@ struct ReenableCircuitBreaker {
 /// 已知远控进程放行；虚拟 HID 设备只在远程兼容模式下放行；系统手势流单独拦。
 /// 同时负责「长按 Esc」手势，触发 Touch ID。
 public final class InputGuard {
-    public var holdToAuthSeconds: Double = 2.0
+    public var holdToAuthSeconds: Double {
+        get { lock.lock(); defer { lock.unlock() }; return _holdToAuthSeconds }
+        set { lock.lock(); _holdToAuthSeconds = newValue; lock.unlock() }
+    }
     /// 两次物理 Esc 在这个窗口内按下时直接触发退出，不需要长按。
-    public var doubleEscapeSeconds: Double = 0.7
+    public var doubleEscapeSeconds: Double {
+        get { lock.lock(); defer { lock.unlock() }; return _doubleEscapeSeconds }
+        set { lock.lock(); _doubleEscapeSeconds = newValue; lock.unlock() }
+    }
     /// 幕帘期间的撤幕快捷键，必须和 GlobalHotkey 使用同一个绑定。
-    public var exitHotkeyKeyCode: Int64 = HotkeyPolicy.keyCode
-    public var exitHotkeyModifiers: CGEventFlags = HotkeyPolicy.modifiers
+    public var exitHotkeyKeyCode: Int64 {
+        get { lock.lock(); defer { lock.unlock() }; return _exitHotkeyKeyCode }
+        set { lock.lock(); _exitHotkeyKeyCode = newValue; lock.unlock() }
+    }
+    public var exitHotkeyModifiers: CGEventFlags {
+        get { lock.lock(); defer { lock.unlock() }; return _exitHotkeyModifiers }
+        set { lock.lock(); _exitHotkeyModifiers = newValue; lock.unlock() }
+    }
     public var onHoldEscape: ((InputOrigin) -> Void)?
     /// 幕帘期间再次按起幕快捷键时调用。
     public var onExitHotkey: ((InputOrigin) -> Void)?
@@ -254,11 +266,20 @@ public final class InputGuard {
     /// 已知需要拦截的虚拟 HID/重映射进程查询。
     public var deniedProcessLookup: ((Int32) -> Bool)?
     /// 单次查锁返回 `(isRemote, isDenied)`，避免每个非零 PID 事件加两次锁。
-    public var processClassificationLookup: ((Int32) -> (isRemote: Bool, isDenied: Bool))?
+    public var processClassificationLookup: ((Int32) -> (isRemote: Bool, isDenied: Bool))? {
+        get { lock.lock(); defer { lock.unlock() }; return _processClassificationLookup }
+        set { lock.lock(); _processClassificationLookup = newValue; lock.unlock() }
+    }
     /// 虚拟 HID 设备识别（私有 SPI，失败时返回 nil）。
-    public var deviceInspector: HIDDeviceInspector?
+    public var deviceInspector: HIDDeviceInspector? {
+        get { lock.lock(); defer { lock.unlock() }; return _deviceInspector }
+        set { lock.lock(); _deviceInspector = newValue; lock.unlock() }
+    }
     /// 收到来自已知远控进程或虚拟 HID 的实际输入时回调（已节流），用于按需激活远程兼容模式。
-    public var onRemoteActivity: (() -> Void)?
+    public var onRemoteActivity: (() -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onRemoteActivity }
+        set { lock.lock(); _onRemoteActivity = newValue; lock.unlock() }
+    }
 
     /// 认证期间物理输入的放行方式。Touch ID 卡片不需要键鼠，
     /// 系统密码面板则必须收到物理键盘和鼠标。
@@ -269,6 +290,13 @@ public final class InputGuard {
     }
 
     private let lock = NSLock()
+    private var _holdToAuthSeconds: Double = 2.0
+    private var _doubleEscapeSeconds: Double = 0.7
+    private var _exitHotkeyKeyCode: Int64 = HotkeyPolicy.keyCode
+    private var _exitHotkeyModifiers: CGEventFlags = HotkeyPolicy.modifiers
+    private var _processClassificationLookup: ((Int32) -> (isRemote: Bool, isDenied: Bool))?
+    private var _deviceInspector: HIDDeviceInspector?
+    private var _onRemoteActivity: (() -> Void)?
     private var _isEnabled = false
     private var _remoteMode = false
     private var _remoteStandby = false
@@ -286,7 +314,6 @@ public final class InputGuard {
     private var escDown = false
     private var holdOrigin: InputOrigin = .physical
     private var localEscapeTap = DoubleEscapeRecognizer()
-    private var remoteEscapeTap = DoubleEscapeRecognizer()
     private var failureReported = false
     private var reenableBreaker = ReenableCircuitBreaker()
     private var lastModifierFlags: CGEventFlags = []
@@ -364,7 +391,6 @@ public final class InputGuard {
             // 任意方向切换模式都丢弃正在进行的 Esc 手势，避免旧状态跨模式触发验证。
             escDown = false
             localEscapeTap.reset()
-            remoteEscapeTap.reset()
             let item = holdWorkItem
             holdWorkItem = nil
             lock.unlock()
@@ -460,7 +486,6 @@ public final class InputGuard {
             authenticationInputMode = .none
             escDown = false
             localEscapeTap.reset()
-            remoteEscapeTap.reset()
             lastModifierFlags = []
             let item = holdWorkItem
             holdWorkItem = nil
@@ -490,7 +515,6 @@ public final class InputGuard {
         if mode != .none {
             escDown = false
             localEscapeTap.reset()
-            remoteEscapeTap.reset()
             let item = holdWorkItem
             holdWorkItem = nil
             lock.unlock()
@@ -563,7 +587,6 @@ public final class InputGuard {
         reenableBreaker = ReenableCircuitBreaker()
         escDown = false
         localEscapeTap.reset()
-        remoteEscapeTap.reset()
         lastModifierFlags = []
         let item = holdWorkItem
         holdWorkItem = nil
@@ -650,11 +673,16 @@ public final class InputGuard {
             return nil
         }
 
-        let enabled = isEnabled
+        // 单次加锁抓取热路径状态快照，避免 120–1000 Hz HID 事件循环反复争锁。
+        lock.lock()
+        let enabled = _isEnabled
+        var remoteMode = _remoteMode
+        let standby = _remoteStandby
+        let authInputMode = authenticationInputMode
+        lock.unlock()
+
         // 未启用时直接放行，避免为每个事件查 IORegistry 和分类来源。
         guard enabled else { return Unmanaged.passUnretained(event) }
-        var remoteMode = self.remoteMode
-        let standby = self.remoteStandby
         let sourcePID = Int32(event.getIntegerValueField(.eventSourceUnixProcessID))
         let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
         let sourceUserData = event.getIntegerValueField(.eventSourceUserData)
@@ -676,13 +704,13 @@ public final class InputGuard {
                 notifyRemoteActivity(force: false)
             }
         }
-        let authInputMode = currentAuthenticationInputMode
         let authenticationMode = authInputMode != .none
         let passwordAuthentication = authInputMode == .password
 
         if type == .flagsChanged {
             // 密码认证态绝不放行普通合成修饰键；非密码态对物理 CapsLock(57)/Fn(63) 拦截，
-            // 其余修饰键释放（⌃⌥⌘ 等）放行，防止起幕快捷键抬起被吞导致修饰键黏连。
+            // 其余修饰键纯释放（当前集合是先前集合的真子集）放行，防止起幕快捷键抬起被吞导致黏连，
+            // 同时避免“放开 ⌘ + 按下 ⌃”被误判为纯释放而漏放。
             if passwordAuthentication && (origin == .synthetic || origin == .deniedProcess) {
                 return nil
             }
@@ -695,9 +723,8 @@ public final class InputGuard {
             let previousMods = lastModifierFlags
             lastModifierFlags = currentMods
             lock.unlock()
-            // 放行非物理来源（合成/远控）和修饰键释放事件；纯物理新按下且非密码态时拦截。
             if !passwordAuthentication && origin.isLocalPhysical {
-                let isRelease = currentMods.rawValue < previousMods.rawValue || currentMods.isEmpty
+                let isRelease = currentMods.isStrictSubset(of: previousMods)
                 return isRelease ? Unmanaged.passUnretained(event) : nil
             }
             return Unmanaged.passUnretained(event)

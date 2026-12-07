@@ -4,6 +4,10 @@ import AuleumKit
 extension AppDelegate {
     /// 设置窗口：保存后立即生效（不必重启 app）。
     func showSettings() {
+        let shouldReloadDisk = settingsWindow?.hasUnsavedChanges != true
+        if shouldReloadDisk {
+            config = AuleumConfig.load()
+        }
         if settingsWindow == nil {
             let controller = SettingsWindowController(config: config)
             controller.onOpenPermissions = { [weak self] in
@@ -64,11 +68,14 @@ extension AppDelegate {
                         != previous.idleAutoVeilEnabled
                     || updated.idleAutoVeilSeconds
                         != previous.idleAutoVeilSeconds
+                let updateCheckChanged =
+                    updated.automaticUpdateChecksEnabled != previous.automaticUpdateChecksEnabled
                 self.config = updated
                 // 只有远程设置本身变化时才清除手动覆盖；改颜色之类不应
                 // 把用户刚从面板关掉的远程兼容又自动打开。
                 if remoteSettingsChanged {
                     self.remoteModeOverride = nil
+                    self.syncRemoteRegistryState()
                 }
                 self.shield.hidesCursor = updated.hideCursorDuringVeil
                 self.refreshRemoteMode()
@@ -101,9 +108,13 @@ extension AppDelegate {
                         modifiers: CGEventFlags(rawValue: updated.hotkeyModifiers)
                     ),
                 ])
-                self.updates.refreshSchedule()
+                if updateCheckChanged {
+                    self.updates.refreshSchedule()
+                }
             }
             settingsWindow = controller
+        } else if shouldReloadDisk {
+            settingsWindow?.reloadExternalConfig(config)
         }
         settingsWindow?.show()
         settingsWindow?.applyUpdateState(updates.state)
@@ -223,7 +234,16 @@ extension AppDelegate {
         audit.write("launch_agent_unloading", [:])
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            let bundlePath = Bundle.main.bundleURL.path
             self.teardown()
+            // 关闭开机自启需要退出 launchd 托管进程，但随后以普通进程重新拉起，
+            // 避免用户只是取消自启勾选，菜单栏里的幕帘却突然消失。
+            if bundlePath.hasSuffix(".app") {
+                let relaunch = Process()
+                relaunch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                relaunch.arguments = ["-n", bundlePath]
+                try? relaunch.run()
+            }
             NSApp.terminate(nil)
         }
     }

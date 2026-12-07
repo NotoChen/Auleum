@@ -32,11 +32,19 @@ extension AppDelegate {
         return names.isEmpty ? "无" : names
     }
 
+    /// 仅在启用远程兼容且开启自动识别时扫描后台进程表，关闭时停扫省电。
+    func syncRemoteRegistryState() {
+        if config.remoteCompatibilityEnabled && config.remoteAutoDetectEnabled {
+            remoteRegistry.start()
+        } else {
+            remoteRegistry.stop()
+        }
+    }
+
     /// 收到来自远控进程或虚拟 HID 的实际输入时刷新活跃租约，立即开启兼容并在空闲后回落。
     func recordRemoteActivity() {
         lastRemoteActivityAt = ProcessInfo.processInfo.systemUptime
         refreshRemoteMode()
-        scheduleRemoteIdleFallback()
     }
 
     func scheduleRemoteIdleFallback() {

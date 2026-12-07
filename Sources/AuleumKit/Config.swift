@@ -81,8 +81,8 @@ public struct AuleumConfig: Codable, Equatable {
                 remoteAutoDetectEnabled: Bool = true,
                 remoteActivateOnInputOnly: Bool = true,
                 excludedDisplayUUIDs: [String] = []) {
-        self.holdToAuthSeconds = Self.clamp(holdToAuthSeconds, 0.5...5.0, fallback: 2.0)
-        self.doubleEscapeSeconds = Self.clamp(doubleEscapeSeconds, 0.2...2.0, fallback: 0.7)
+        self.holdToAuthSeconds = Self.clamp(holdToAuthSeconds, 1.0...5.0, fallback: 2.0)
+        self.doubleEscapeSeconds = Self.clamp(doubleEscapeSeconds, 0.3...1.5, fallback: 0.7)
         self.safetyTimeoutSeconds = Self.clamp(safetyTimeoutSeconds, 0...86_400, fallback: 0)
         self.hideCursorDuringVeil = hideCursorDuringVeil
         self.allowPasswordFallback = allowPasswordFallback

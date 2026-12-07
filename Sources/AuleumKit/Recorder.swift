@@ -473,7 +473,9 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         if let writer, writer.status == .writing {
             input?.markAsFinished()
             if frames > 0 {
-                writer.finishWriting {}
+                let finishSem = DispatchSemaphore(value: 0)
+                writer.finishWriting { finishSem.signal() }
+                _ = finishSem.wait(timeout: .now() + 5.0)
             } else {
                 writer.cancelWriting()
                 if let outputURL {

@@ -91,7 +91,6 @@ final class UpdateController: @unchecked Sendable {
             return
         }
 
-        UserDefaults.standard.set(Date(), forKey: lastCheckKey)
         publish()
         onAudit?("update_check_started", ["manual": manual])
 
@@ -104,6 +103,8 @@ final class UpdateController: @unchecked Sendable {
                 guard !Task.isCancelled else { return }
                 DispatchQueue.main.async {
                     self.checkTask = nil
+                    // 仅在网络检查真正成功后记录冷却时间，避免离线开机检查把 6 小时周期写死。
+                    UserDefaults.standard.set(Date(), forKey: self.lastCheckKey)
                     let action = self.machine.finishCheck(
                         result,
                         manual: manual,

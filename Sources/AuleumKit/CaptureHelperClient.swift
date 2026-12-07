@@ -9,8 +9,8 @@ import Security
 ///
 /// 关键原理：
 /// - 主程序 `Auleum.app` 通过 LaunchServices（`NSWorkspace.openApplication`）拉起
-///   `Contents/Helpers/AuleumCapture.app`，父进程为 `launchd`（PID 1），因此 TCC 将
-///   录屏权限归属到 `io.github.notochen.auleum.capture`（幕帘录屏），与主程序隔离。
+///   同步到主包之外的 `~/Library/Application Support/Auleum/AuleumCapture.app`，
+///   父进程为 `launchd`（PID 1），因此 TCC 赋予其独立身份，与主程序完全隔离。
 /// - 助手在完成单次探测/截图或录屏结束后立即退出；用户打开系统设置勾选录屏权限时，
 ///   助手并未运行，macOS 不会弹出「将无法录制屏幕内容，直至退出」，主程序也无需重启。
 /// - 未打包为 `.app`（如 `swift run` / `swift test`）时自动回退到进程内 `CaptureBroker` / `Recorder`。
@@ -23,6 +23,7 @@ public final class CaptureHelperClient {
 
     private static let helperSyncLock = NSLock()
     private static var cachedStagedHelperURL: URL?
+    private static var cachedHasBundledHelper: Bool?
 
     /// 应用包内自带的录屏助手源路径；未打包为 `.app` 时为 nil。
     public static var bundledHelperAppURL: URL? {
@@ -40,7 +41,7 @@ public final class CaptureHelperClient {
     ///
     /// 必须把助手同步到主 `.app` 之外（`~/Library/Application Support/Auleum/AuleumCapture.app`）：
     /// macOS TCC 会将物理嵌套在 `Auleum.app/Contents/...` 内的助手向上归属回外层 `Auleum.app`，
-    /// 放到主包之外才能让 `幕帘录屏.app` 拥有真正独立的 TCC 身份，实现授权零重启。
+    /// 放到主包之外才能拥有真正独立的 TCC 身份，实现授权零重启。
     public static var helperAppURL: URL? {
         guard let bundled = bundledHelperAppURL else { return nil }
         helperSyncLock.lock()
@@ -51,43 +52,65 @@ public final class CaptureHelperClient {
            ) {
             return cached
         }
-        if let staged = syncExternalHelper(from: bundled) {
+        if let staged = syncExternalHelper(from: bundled, into: Paths.supportDir) {
             cachedStagedHelperURL = staged
             return staged
         }
         return bundled
     }
 
-    private static func syncExternalHelper(from bundled: URL) -> URL? {
-        guard Paths.ensureSupportDir() else { return nil }
+    /// 启动时后台预热同步外部助手并清扫残留 staging / socket 文件，避免首次 UI 访问阻塞主线程。
+    public static func warmUpAsync() {
+        DispatchQueue.global(qos: .utility).async {
+            _ = helperAppURL
+            sweepStaleSockets()
+        }
+    }
+
+    static func syncExternalHelper(from bundled: URL, into supportDir: URL) -> URL? {
         let fm = FileManager.default
-        let dest = Paths.supportDir.appendingPathComponent("AuleumCapture.app", isDirectory: true)
+        if !fm.fileExists(atPath: supportDir.path) {
+            do {
+                try fm.createDirectory(at: supportDir, withIntermediateDirectories: true)
+            } catch {
+                return nil
+            }
+        }
+        sweepStaleStagingDirs(in: supportDir)
+
+        let dest = supportDir.appendingPathComponent("AuleumCapture.app", isDirectory: true)
         if helperBundlesMatch(bundled, dest) {
+            stripQuarantineRecursively(at: dest)
             return dest
         }
-        let staging = Paths.supportDir.appendingPathComponent(
+        let staging = supportDir.appendingPathComponent(
             "AuleumCapture.app.staging-\(UUID().uuidString.prefix(8))",
             isDirectory: true
         )
         defer { try? fm.removeItem(at: staging) }
         do {
             try fm.copyItem(at: bundled, to: staging)
+            stripQuarantineRecursively(at: staging)
             if fm.fileExists(atPath: dest.path) {
-                try fm.removeItem(at: dest)
+                _ = try fm.replaceItemAt(dest, withItemAt: staging)
+            } else {
+                try fm.moveItem(at: staging, to: dest)
             }
-            try fm.moveItem(at: staging, to: dest)
             return dest
         } catch {
             return nil
         }
     }
 
-    private static func helperBundlesMatch(_ a: URL, _ b: URL) -> Bool {
+    static func helperBundlesMatch(_ a: URL, _ b: URL) -> Bool {
         let relativeFiles = [
             helperExecutableRelativePath,
             "Contents/Info.plist",
+            "Contents/_CodeSignature/CodeResources",
+            "Contents/Resources/AppIcon.icns",
             "Contents/Resources/zh_CN.lproj/InfoPlist.strings",
             "Contents/Resources/zh-Hans.lproj/InfoPlist.strings",
+            "Contents/Resources/en.lproj/InfoPlist.strings",
         ]
         for rel in relativeFiles {
             guard let dataA = try? Data(contentsOf: a.appendingPathComponent(rel)),
@@ -99,8 +122,68 @@ public final class CaptureHelperClient {
         return true
     }
 
+    static func stripQuarantineRecursively(at root: URL) {
+        let attr = "com.apple.quarantine"
+        _ = removexattr(root.path, attr, XATTR_NOFOLLOW)
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else { return }
+        for case let item as URL in enumerator {
+            _ = removexattr(item.path, attr, XATTR_NOFOLLOW)
+        }
+    }
+
+    private static func sweepStaleStagingDirs(in supportDir: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: supportDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-300)
+        for url in entries where url.lastPathComponent.hasPrefix("AuleumCapture.app.staging-") {
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                ?? .distantPast
+            if mtime < cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    static func sweepStaleSockets(olderThan seconds: TimeInterval = 60) {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("auleum-cap-\(getuid())", isDirectory: true)
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: []
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-seconds)
+        for url in entries where url.lastPathComponent.hasPrefix("c-") && url.pathExtension == "sock" {
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                ?? .distantPast
+            if mtime < cutoff {
+                unlink(url.path)
+            }
+        }
+    }
+
     public var usesHelperApp: Bool {
-        helperURLProvider() != nil
+        if usesDefaultHelperProvider {
+            Self.helperSyncLock.lock()
+            if let cached = Self.cachedHasBundledHelper {
+                Self.helperSyncLock.unlock()
+                return cached
+            }
+            let has = Self.bundledHelperAppURL != nil
+            Self.cachedHasBundledHelper = has
+            Self.helperSyncLock.unlock()
+            return has
+        }
+        return helperURLProvider() != nil
     }
 
     public var onUnexpectedRecordingStop: ((String) -> Void)? {
@@ -118,6 +201,7 @@ public final class CaptureHelperClient {
     }
 
     private let helperURLProvider: () -> URL?
+    private let usesDefaultHelperProvider: Bool
     private let fallbackBroker = CaptureBroker()
     private let fallbackRecorder = Recorder()
 
@@ -129,38 +213,82 @@ public final class CaptureHelperClient {
     private var cachedPermission: Bool?
     private var cachedPermissionAt: Date = .distantPast
     private var probeInFlight = false
-    private var probeWaiters: [(Bool) -> Void] = []
+    private var probeWaiters: [(DispatchQueue?, (Bool) -> Void)] = []
     private let probeQueue = DispatchQueue(
         label: "io.github.notochen.auleum.capture.probe",
         qos: .utility
     )
 
-    // 录屏长连接会话状态（单读线程所有权）
+    // 录屏长连接会话状态（单读线程所有权 + 原子 FD 关闭）
     private final class ActiveRecordingSession {
-        let fd: Int32
-        let socketPath: String
         let token: String
         let outputURL: URL
         let lock = NSLock()
+        private var fd: Int32
+        var helperPID: pid_t
         var stopRequested = false
         var stopResponse: CaptureHelperResponse?
+        private var signaledStop = false
         let stopSemaphore = DispatchSemaphore(value: 0)
 
-        init(fd: Int32, socketPath: String, token: String, outputURL: URL) {
+        init(fd: Int32, token: String, outputURL: URL, helperPID: pid_t) {
             self.fd = fd
-            self.socketPath = socketPath
             self.token = token
             self.outputURL = outputURL
+            self.helperPID = helperPID
+        }
+
+        func currentFD() -> Int32 {
+            lock.lock()
+            defer { lock.unlock() }
+            return fd
+        }
+
+        func closeSocketOnce() {
+            lock.lock()
+            let current = fd
+            fd = -1
+            lock.unlock()
+            guard current >= 0 else { return }
+            Darwin.shutdown(current, SHUT_RDWR)
+            Darwin.close(current)
+        }
+
+        func signalStopDoneOnce() {
+            lock.lock()
+            let already = signaledStop
+            signaledStop = true
+            lock.unlock()
+            if !already {
+                stopSemaphore.signal()
+            }
         }
     }
 
+    private enum RecordingState {
+        case idle
+        case starting
+        case recording(ActiveRecordingSession)
+    }
+
     private let recordLock = NSLock()
-    private var activeSession: ActiveRecordingSession?
+    private var recordingState: RecordingState = .idle
     private var lastRecordOutputURL: URL?
+    private var lastRecordFrames = 0
     private var lastRecordError: String?
 
-    public init(helperURLProvider: @escaping () -> URL? = { CaptureHelperClient.helperAppURL }) {
-        self.helperURLProvider = helperURLProvider
+    public convenience init() {
+        self.init(helperURLProvider: nil)
+    }
+
+    public init(helperURLProvider: (() -> URL?)?) {
+        if let helperURLProvider {
+            self.helperURLProvider = helperURLProvider
+            self.usesDefaultHelperProvider = false
+        } else {
+            self.helperURLProvider = { CaptureHelperClient.helperAppURL }
+            self.usesDefaultHelperProvider = true
+        }
     }
 
     deinit {
@@ -169,8 +297,8 @@ public final class CaptureHelperClient {
 
     // MARK: - 权限查询与申请
 
-    /// 非阻塞读取（主线程 UI 用）：若无缓存且在后台线程会直接同步探测；主线程返回缓存并异步刷新。
-    public func hasScreenRecordingPermission(maxCacheAge: TimeInterval = 2.0) -> Bool {
+    /// 非阻塞读取（主线程 UI 用）：已授权时缓存 30 秒避免频繁拉起助手；未授权时缓存 2 秒以便快速感知授权变化。
+    public func hasScreenRecordingPermission(maxCacheAge: TimeInterval? = nil) -> Bool {
         guard usesHelperApp else {
             return CGPreflightScreenCaptureAccess()
         }
@@ -180,7 +308,8 @@ public final class CaptureHelperClient {
         permissionLock.unlock()
 
         if let cached {
-            if age > maxCacheAge {
+            let ttl = maxCacheAge ?? (cached ? 30.0 : 2.0)
+            if age > ttl {
                 refreshScreenRecordingPermissionAsync(force: false, completion: nil)
             }
             return cached
@@ -193,22 +322,22 @@ public final class CaptureHelperClient {
         return checkScreenRecordingPermissionLive()
     }
 
-    /// 实时同步探测（仅用于后台控制面 `status` / `doctor` 等非主线程调用）。
+    /// 实时同步探测（可在任意线程调用，不经主队列派发，绝不与主线程死锁）。
     public func checkScreenRecordingPermissionLive() -> Bool {
         guard usesHelperApp else {
             return CGPreflightScreenCaptureAccess()
         }
         let sem = DispatchSemaphore(value: 0)
-        var result = false
-        refreshScreenRecordingPermissionAsync(force: true) { granted in
-            result = granted
+        let box = BoolBox()
+        enqueuePermissionProbe(force: true, deliveryQueue: nil) { granted in
+            box.set(granted)
             sem.signal()
         }
         _ = sem.wait(timeout: .now() + 8)
-        return result
+        return box.get()
     }
 
-    /// 异步刷新录屏权限状态；多个并发刷新自动合并为一次助手调用。
+    /// 异步刷新录屏权限状态；多个并发刷新自动合并为一次助手调用，回调在主线程触发。
     public func refreshScreenRecordingPermissionAsync(
         force: Bool = true,
         completion: ((Bool) -> Void)?
@@ -220,18 +349,31 @@ public final class CaptureHelperClient {
             }
             return
         }
+        enqueuePermissionProbe(force: force, deliveryQueue: .main, completion: completion)
+    }
 
+    private func enqueuePermissionProbe(
+        force: Bool,
+        deliveryQueue: DispatchQueue?,
+        completion: ((Bool) -> Void)?
+    ) {
         permissionLock.lock()
-        if !force, let cached = cachedPermission,
-           Date().timeIntervalSince(cachedPermissionAt) < 1.2 {
-            permissionLock.unlock()
-            if let completion {
-                DispatchQueue.main.async { completion(cached) }
+        if !force, let cached = cachedPermission {
+            let ttl: TimeInterval = cached ? 30.0 : 1.2
+            if Date().timeIntervalSince(cachedPermissionAt) < ttl {
+                permissionLock.unlock()
+                if let completion {
+                    if let deliveryQueue {
+                        deliveryQueue.async { completion(cached) }
+                    } else {
+                        completion(cached)
+                    }
+                }
+                return
             }
-            return
         }
         if let completion {
-            probeWaiters.append(completion)
+            probeWaiters.append((deliveryQueue, completion))
         }
         if probeInFlight {
             permissionLock.unlock()
@@ -258,11 +400,11 @@ public final class CaptureHelperClient {
             self.probeInFlight = false
             self.permissionLock.unlock()
 
-            if !waiters.isEmpty {
-                DispatchQueue.main.async {
-                    for waiter in waiters {
-                        waiter(granted)
-                    }
+            for (queue, waiter) in waiters {
+                if let queue {
+                    queue.async { waiter(granted) }
+                } else {
+                    waiter(granted)
                 }
             }
         }
@@ -435,25 +577,36 @@ public final class CaptureHelperClient {
         guard usesHelperApp else { return fallbackRecorder.isRecording }
         recordLock.lock()
         defer { recordLock.unlock() }
-        return activeSession != nil
+        if case .recording = recordingState { return true }
+        return false
     }
 
     public var isRecordingBusy: Bool {
         guard usesHelperApp else { return fallbackRecorder.isBusy }
         recordLock.lock()
         defer { recordLock.unlock() }
-        return activeSession != nil
+        if case .idle = recordingState { return false }
+        return true
     }
 
     public func recordingSnapshot() -> Recorder.Status {
         guard usesHelperApp else { return fallbackRecorder.snapshot() }
         recordLock.lock()
         defer { recordLock.unlock() }
+        let activeURL: URL?
+        let isActive: Bool
+        if case .recording(let session) = recordingState {
+            isActive = true
+            activeURL = session.outputURL
+        } else {
+            isActive = false
+            activeURL = lastRecordOutputURL
+        }
         return Recorder.Status(
-            isRecording: activeSession != nil,
-            framesAppended: 0,
+            isRecording: isActive,
+            framesAppended: lastRecordFrames,
             appendFailures: 0,
-            outputURL: activeSession?.outputURL ?? lastRecordOutputURL,
+            outputURL: activeURL,
             lastError: lastRecordError
         )
     }
@@ -551,7 +704,7 @@ public final class CaptureHelperClient {
             return try fallbackRecorder.stop()
         }
         recordLock.lock()
-        guard let session = activeSession else {
+        guard case .recording(let session) = recordingState else {
             recordLock.unlock()
             throw RecorderError.notRecording
         }
@@ -563,16 +716,28 @@ public final class CaptureHelperClient {
             throw RecorderError.notRecording
         }
         session.stopRequested = true
+        let fd = session.currentFD()
         session.lock.unlock()
 
+        guard fd >= 0 else {
+            cleanupSession(session, error: "录屏会话连接已关闭")
+            throw RecorderError.finishFailed("录屏会话连接已关闭")
+        }
+
         let request = CaptureHelperRequest(token: session.token, action: .recordStop)
-        guard CaptureHelperWire.writeMessage(request, to: session.fd) else {
+        guard CaptureHelperWire.writeMessage(request, to: fd) else {
             cleanupSession(session, error: "无法向录屏助手发送停止指令")
             throw RecorderError.finishFailed("无法向录屏助手发送停止指令")
         }
 
         let waited = session.stopSemaphore.wait(timeout: .now() + 35.0)
         guard waited == .success else {
+            session.lock.lock()
+            let pid = session.helperPID
+            session.lock.unlock()
+            if pid > 0 {
+                kill(pid, SIGTERM)
+            }
             cleanupSession(session, error: "录屏助手收尾超时")
             throw RecorderError.finishFailed("录屏助手收尾超时")
         }
@@ -585,21 +750,29 @@ public final class CaptureHelperClient {
             let reason = response?.error ?? "录屏助手异常退出"
             throw RecorderError.finishFailed(reason)
         }
+        recordLock.lock()
+        lastRecordFrames = stopped.frames
+        recordLock.unlock()
         return stopped.stopResult
     }
 
     public func abandonRecording() {
         fallbackRecorder.abandon()
         recordLock.lock()
-        let session = activeSession
-        activeSession = nil
+        let session: ActiveRecordingSession?
+        if case .recording(let active) = recordingState {
+            session = active
+            recordingState = .idle
+        } else {
+            session = nil
+        }
         recordLock.unlock()
         guard let session else { return }
         session.lock.lock()
         session.stopRequested = true
         session.lock.unlock()
-        Darwin.close(session.fd)
-        unlink(session.socketPath)
+        session.closeSocketOnce()
+        session.signalStopDoneOnce()
     }
 
     // MARK: - Helper 启动与本地 Socket IPC
@@ -615,10 +788,10 @@ public final class CaptureHelperClient {
         options: CaptureOptions? = nil,
         timeout: TimeInterval
     ) throws -> CaptureHelperResponse {
-        let (clientFD, socketPath, token) = try launchAndConnectHelper(timeout: min(timeout, 10.0))
+        let (clientFD, token, _) = try launchAndConnectHelper(timeout: min(timeout, 10.0))
         defer {
+            Darwin.shutdown(clientFD, SHUT_RDWR)
             Darwin.close(clientFD)
-            unlink(socketPath)
         }
 
         setSocketTimeout(clientFD, seconds: timeout)
@@ -652,16 +825,35 @@ public final class CaptureHelperClient {
         options: CaptureOptions
     ) throws {
         recordLock.lock()
-        if activeSession != nil {
+        guard case .idle = recordingState else {
             recordLock.unlock()
             throw RecorderError.writerSetup("已经在录制中")
         }
+        recordingState = .starting
         lastRecordError = nil
+        lastRecordFrames = 0
         recordLock.unlock()
 
-        let (clientFD, socketPath, token) = try launchAndConnectHelper(timeout: 10.0)
-        setSocketTimeout(clientFD, seconds: 20.0)
+        func resetStarting(error: String) {
+            recordLock.lock()
+            if case .starting = recordingState {
+                recordingState = .idle
+            }
+            lastRecordError = error
+            recordLock.unlock()
+        }
 
+        let clientFD: Int32
+        let token: String
+        let helperPID: pid_t
+        do {
+            (clientFD, token, helperPID) = try launchAndConnectHelper(timeout: 10.0)
+        } catch {
+            resetStarting(error: "\(error)")
+            throw RecorderError.writerSetup("\(error)")
+        }
+
+        setSocketTimeout(clientFD, seconds: 20.0)
         let request = CaptureHelperRequest(
             token: token,
             action: action,
@@ -674,17 +866,16 @@ public final class CaptureHelperClient {
         )
         guard CaptureHelperWire.writeMessage(request, to: clientFD),
               let response = CaptureHelperWire.readMessage(CaptureHelperResponse.self, from: clientFD) else {
+            Darwin.shutdown(clientFD, SHUT_RDWR)
             Darwin.close(clientFD)
-            unlink(socketPath)
+            resetStarting(error: "录屏助手启动无响应")
             throw RecorderError.writerSetup("录屏助手启动无响应")
         }
         guard response.ok, response.recordingStarted == true else {
+            Darwin.shutdown(clientFD, SHUT_RDWR)
             Darwin.close(clientFD)
-            unlink(socketPath)
             let reason = response.error ?? "录屏助手启动失败"
-            recordLock.lock()
-            lastRecordError = reason
-            recordLock.unlock()
+            resetStarting(error: reason)
             throw RecorderError.writerSetup(reason)
         }
 
@@ -692,13 +883,13 @@ public final class CaptureHelperClient {
         setSocketTimeout(clientFD, seconds: 0)
         let session = ActiveRecordingSession(
             fd: clientFD,
-            socketPath: socketPath,
             token: token,
-            outputURL: outputURL
+            outputURL: outputURL,
+            helperPID: helperPID
         )
 
         recordLock.lock()
-        activeSession = session
+        recordingState = .recording(session)
         lastRecordOutputURL = outputURL
         lastRecordError = nil
         recordLock.unlock()
@@ -709,7 +900,10 @@ public final class CaptureHelperClient {
     }
 
     private func monitorRecordingSession(_ session: ActiveRecordingSession) {
-        let response = CaptureHelperWire.readMessage(CaptureHelperResponse.self, from: session.fd)
+        let fd = session.currentFD()
+        let response = fd >= 0
+            ? CaptureHelperWire.readMessage(CaptureHelperResponse.self, from: fd)
+            : nil
 
         session.lock.lock()
         let wasStopRequested = session.stopRequested
@@ -728,7 +922,7 @@ public final class CaptureHelperClient {
         cleanupSession(session, error: unexpectedReason)
 
         if wasStopRequested {
-            session.stopSemaphore.signal()
+            session.signalStopDoneOnce()
         } else if let unexpectedReason {
             let callback = onUnexpectedRecordingStop
             DispatchQueue.main.async {
@@ -739,27 +933,31 @@ public final class CaptureHelperClient {
 
     private func cleanupSession(_ session: ActiveRecordingSession, error: String?) {
         recordLock.lock()
-        if activeSession === session {
-            activeSession = nil
+        if case .recording(let active) = recordingState, active === session {
+            recordingState = .idle
         }
         if let error {
             lastRecordError = error
         }
         recordLock.unlock()
-        Darwin.close(session.fd)
-        unlink(session.socketPath)
+        session.closeSocketOnce()
+        session.signalStopDoneOnce()
     }
 
-    private func launchAndConnectHelper(timeout: TimeInterval) throws -> (Int32, String, String) {
+    private func launchAndConnectHelper(timeout: TimeInterval) throws -> (Int32, String, pid_t) {
         guard let helperURL = helperURLProvider() else {
             throw CaptureError.underlying("找不到独立录屏助手 AuleumCapture.app")
         }
         let socketPath = try makePrivateSocketPath()
         let listenFD = try bindUnixSocket(at: socketPath)
-        defer { Darwin.close(listenFD) }
+        // accept 完成后立即 unlink socket 文件，录制或崩溃均不会在磁盘遗留 .sock。
+        defer {
+            Darwin.close(listenFD)
+            unlink(socketPath)
+        }
 
         let token = generateToken()
-        let launchErrorBox = LaunchErrorBox()
+        let launchState = LaunchStateBox()
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         config.addsToRecentItems = false
@@ -768,16 +966,18 @@ public final class CaptureHelperClient {
         config.environment = ["AULEUM_CAPTURE_TOKEN": token]
 
         // LaunchServices 派生的助手父进程为 PID 1（launchd），拥有独立 TCC 归属。
-        NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, error in
+        NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { app, error in
+            if let pid = app?.processIdentifier, pid > 0 {
+                launchState.setPID(pid)
+            }
             if let error {
-                launchErrorBox.set(error)
+                launchState.setError(error)
             }
         }
 
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let err = launchErrorBox.get() {
-                unlink(socketPath)
+            if let err = launchState.getError() {
                 throw CaptureError.underlying("启动录屏助手失败：\(err.localizedDescription)")
             }
             var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
@@ -785,7 +985,6 @@ public final class CaptureHelperClient {
             let ready = poll(&pfd, 1, remainingMs)
             if ready < 0 {
                 if errno == EINTR { continue }
-                unlink(socketPath)
                 throw CaptureError.underlying("等待录屏助手连接失败（errno=\(errno)）")
             }
             if ready == 0 { continue }
@@ -793,11 +992,9 @@ public final class CaptureHelperClient {
             let clientFD = Darwin.accept(listenFD, nil, nil)
             if clientFD < 0 {
                 if errno == EINTR || errno == EAGAIN { continue }
-                unlink(socketPath)
                 throw CaptureError.underlying("接收录屏助手连接失败（errno=\(errno)）")
             }
 
-            // 清除继承的 O_NONBLOCK，设置 CLOEXEC 与 NOSIGPIPE。
             let flags = fcntl(clientFD, F_GETFL, 0)
             if flags >= 0 {
                 _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
@@ -808,15 +1005,14 @@ public final class CaptureHelperClient {
 
             guard verifySameUserPeer(clientFD) else {
                 Darwin.close(clientFD)
-                unlink(socketPath)
                 throw CaptureError.underlying("拒绝非当前用户的录屏助手连接")
             }
 
-            return (clientFD, socketPath, token)
+            let peerPID = peerProcessID(clientFD) ?? launchState.getPID() ?? 0
+            return (clientFD, token, peerPID)
         }
 
-        unlink(socketPath)
-        if let err = launchErrorBox.get() {
+        if let err = launchState.getError() {
             throw CaptureError.underlying("启动录屏助手失败：\(err.localizedDescription)")
         }
         throw CaptureError.timedOut
@@ -895,6 +1091,15 @@ public final class CaptureHelperClient {
         return cred.cr_uid == getuid()
     }
 
+    private func peerProcessID(_ fd: Int32) -> pid_t? {
+        var pid: pid_t = 0
+        var len = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0, pid > 0 else {
+            return nil
+        }
+        return pid
+    }
+
     private func setSocketTimeout(_ fd: Int32, seconds: TimeInterval) {
         var tv = timeval()
         if seconds > 0 {
@@ -907,24 +1112,56 @@ public final class CaptureHelperClient {
 
     private func generateToken() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        return bytes.map { String(format: "%02x", $0) }.joined()
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }
 }
 
-private final class LaunchErrorBox {
+private final class LaunchStateBox {
     private let lock = NSLock()
     private var error: Error?
+    private var pid: pid_t?
 
-    func set(_ error: Error) {
+    func setError(_ error: Error) {
         lock.lock()
         self.error = error
         lock.unlock()
     }
 
-    func get() -> Error? {
+    func getError() -> Error? {
         lock.lock()
         defer { lock.unlock() }
         return error
+    }
+
+    func setPID(_ pid: pid_t) {
+        lock.lock()
+        self.pid = pid
+        lock.unlock()
+    }
+
+    func getPID() -> pid_t? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pid
+    }
+}
+
+private final class BoolBox {
+    private let lock = NSLock()
+    private var value = false
+
+    func set(_ newValue: Bool) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }

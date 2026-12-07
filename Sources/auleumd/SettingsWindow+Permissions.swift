@@ -112,13 +112,16 @@ extension SettingsWindowController {
         return page(views: [versionCard, diagnosticsCard], spacing: AuleumTheme.sectionSpacing)
     }
 
-    func refreshPermissions() {
+    func refreshPermissions(forceHelper: Bool = false) {
+        let ax = Permissions.hasAccessibility()
+        let cachedScreen = Permissions.hasScreenRecording()
         applyPermissionStatus(
-            accessibility: Permissions.hasAccessibility(),
-            screenRecording: Permissions.hasScreenRecording()
+            accessibility: ax,
+            screenRecording: cachedScreen
         )
-        if Permissions.usesCaptureHelper {
-            Permissions.refreshScreenRecordingAsync(force: true) { [weak self] screen in
+        // 仅在显式强制刷新或录屏尚未授权时触发独立助手探测，避免已授权时每 1.8s 拉起助手。
+        if Permissions.usesCaptureHelper && (forceHelper || !cachedScreen) {
+            Permissions.refreshScreenRecordingAsync(force: forceHelper || !cachedScreen) { [weak self] screen in
                 self?.applyPermissionStatus(
                     accessibility: Permissions.hasAccessibility(),
                     screenRecording: screen
@@ -146,13 +149,27 @@ extension SettingsWindowController {
             systemSymbolName: ready ? "arrow.clockwise" : "gearshape",
             accessibilityDescription: nil
         )
+        updatePermissionPollingState()
+    }
+
+    /// 仅在停留在权限页且存在缺失项时才轮询，离开权限页或两项均已授权后自动停止定时器。
+    func updatePermissionPollingState() {
+        let needsPolling = window?.isVisible == true
+            && selectedPage == .permissions
+            && (!hasAccessibility || !hasScreenRecording)
+        if needsPolling {
+            startPermissionPolling()
+        } else {
+            stopPermissionPolling()
+        }
     }
 
     func startPermissionPolling() {
         guard permissionTimer == nil else { return }
         let interval: TimeInterval = Permissions.usesCaptureHelper ? 1.8 : 1.0
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            self?.refreshPermissions()
+            guard let self else { return }
+            self.refreshPermissions(forceHelper: !self.hasScreenRecording)
         }
         RunLoop.main.add(timer, forMode: .common)
         permissionTimer = timer
@@ -164,8 +181,8 @@ extension SettingsWindowController {
     }
 
     @objc func openPermissions() {
-        if Permissions.hasAccessibility(), Permissions.hasScreenRecording() {
-            refreshPermissions()
+        if hasAccessibility && hasScreenRecording {
+            refreshPermissions(forceHelper: true)
             return
         }
         onOpenPermissions?()
@@ -176,6 +193,7 @@ extension SettingsWindowController {
             "accessibility: \(Permissions.hasAccessibility() ? "granted" : "missing")",
             "screen_recording: \(Permissions.hasScreenRecording() ? "granted" : "missing")",
             "capture_helper: \(Permissions.usesCaptureHelper ? "helper" : "in-process")",
+            "excluded_displays: \(config.excludedDisplayUUIDs.count)",
             "displays: \(NSScreen.screens.count)",
             "hold_to_auth: \(holdField.value)",
             "double_escape: \(doubleField.value)",
@@ -184,6 +202,7 @@ extension SettingsWindowController {
             "hide_cursor: \(hideCursorSwitch.state == .on)",
             "remote_compatibility: \(remoteCompatibilitySwitch.state == .on)",
             "remote_auto_detect: \(remoteAutoSwitch.state == .on)",
+            "remote_activate_on_input_only: \(remoteActivateOnInputOnlySwitch.state == .on)",
             "clamshell: \(clamshellSwitch.state == .on)",
             "idle_auto: \(idleSwitch.state == .on)",
             "idle_minutes: \(Int(idleMinutesField.value.rounded()))",

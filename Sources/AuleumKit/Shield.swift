@@ -160,11 +160,11 @@ public final class Shield {
     /// 单个或全部显示器失败时都保持其余健康屏幕的黑幕并持续重试，不主动撤幕。
     public func refreshBlackout() {
         guard isUp, !demotedForAuth else { return }
-        let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
         let needsReapply = !blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs)
         if !needsReapply, blackout.refresh() { return }
         if !needsReapply, blackout.refresh() { return }
         if needsReapply {
+            let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
             _ = blackout.apply(to: Array(expanded), color: backgroundColor)
             if blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs), blackout.refresh() {
                 return
@@ -403,6 +403,7 @@ public final class Shield {
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.refreshBlackout()
         }
+        timer.tolerance = 0.05
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
     }

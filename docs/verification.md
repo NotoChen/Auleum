@@ -8,6 +8,10 @@ Auleum 的采集透明性和失败保护来自实测，不是推断。旧版本�
 
 ## 当前源码
 
+2026-12-07（0.1.1 独立按需采集助手与全项目加固）：将 ScreenCaptureKit 截图、录屏和窗口枚举拆分至独立按需助手 `AuleumCapture.app`（运行时自动同步到 `~/Library/Application Support/Auleum/AuleumCapture.app` 并经 LaunchServices 拉起，系统权限列表统一显示为「幕帘」），实机验证授权录屏时不再弹「退出并重新打开」重启框，主程序全程免重启；核心防窥与录屏权限解耦（仅辅助功能即可开启 gamma 黑幕与物理输入拦截）。同步修复窗口/应用采集在助手主线程同步等待 `NSScreen` 的 30 秒死锁与多屏坐标系缩放错位、助手 `RunLoop.main` 与 MP4 异常停录收尾、按 Bundle ID 排除主程序与助手自身窗口、状态面板 1 Hz 主线程读取 2 MB 审计日志卡顿、设置页与浮窗无谓拉起助手、FD 二次关闭与并发录屏竞态、`InputGuard` 热路径锁与修饰键切换、`HealthWatchdog` 后台线程 `deinit` 泄漏；构建脚本合并为单次并行 `swift build -c release` 并精简助手图标。`./Scripts/test.sh` 为 **113 tests / 19 suites** 全通过。
+
+2026-12-04（0.1.0 中文显示名「幕帘」与核心扩展）：中文本地化显示名实机验证在 Finder、Spotlight、系统设置权限/登录项中均显示为「幕帘」（底层保持 `Auleum.app` 与既有配置/CLI 兼容）；上线按真实远控输入激活的远程兼容模式（实机后台运行 4 个 `UU 远程` 驻留进程时正确保持 `auto-standby`）、按持久 UUID 分屏选择遮挡、窗口/应用级截图与录屏、认证遮挡层抬升至 990/991、`InputGuard` 迁入独立高优先级 `CFRunLoop` 线程、`GlobalHotkeyDispatcher` 单 tap 合并以及 `UpdateStateMachine`。`./Scripts/test.sh` 为 **102 tests / 17 suites** 全通过。
+
 2026-12-01（gamma 幕帘截图覆盖实测）：安装版开启双屏幕帘（`black_display_ids=1,2`）后，自己用 `auleumctl`（ScreenCaptureKit 整屏/区域）、系统 `screencapture`（整屏/窗口）和 ScreenCaptureKit `desktopIndependentWindow`（窗口）分别验证截图。受控探针窗口为 800×500 点、2× 输出、纯蓝背景并每秒更新计时文字；幕帘开启期间 `NSWindow.occlusionState` 持续为 visible，连续两帧窗口截图有 5.64% 像素变化，说明应用仍在渲染。同一探针窗口在幕帘开/关下的对比：窗口截图平均绝对差 0.88（0.81% 像素变化，全部来自计时文字），区域截图 1.72（1.61%），整屏截图 0.69（1.05%），SCK 窗口截图 1.30（1.21%）；背景色和画面内容完全一致，没有变黑或变成幕帘颜色。区域截图与窗口截图像素差为 0.000；整屏裁切与区域截图平均差 0.719，幕帘关闭时同样为 0.717，属于采集色彩管线差异而非幕帘影响。另用系统窗口截图验证钉钉窗口和 Chromium 浏览器 Dia 窗口在幕帘开启时均能截到完整真实页面，Chromium 页面在测试期间继续渲染和切换。审计链完整（632 条），测试后 `panic` 撤幕、`degraded=no`。
 
 2026-12-01（只保留 gamma 幕帘）：移除额外的全屏窗口层，产品只保留输出层 gamma 纯色幕帘。原因是遮挡实测表明：不透明全屏窗口会让 WindowServer 把下层窗口标记为完全遮挡，WebKit/Chromium 等应用随之暂停合成，与「Agent 仍能实时取帧」的初衷冲突。现在幕帘不创建任何覆盖窗口，因此不触发遮挡判定。场景只保留保护时长和快捷键；旧配置文件里的未知字段会被忽略而不会重置整份配置；认证期间仍先建 101 层黑窗、恢复 gamma、在 102 层显示 Touch ID 卡片，验证结束后先涂回 gamma 再关窗。设置窗口收敛为六页。`./Scripts/test.sh` 为 **93 tests / 14 suites** 全通过；已替换 `/Applications/Auleum.app`，两项 TCC 权限待重新授权后由用户真机确认。

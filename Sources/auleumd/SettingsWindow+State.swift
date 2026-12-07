@@ -314,11 +314,14 @@ extension SettingsWindowController {
         commitSceneProfile()
         let updated = draftConfig()
 
-        // 先落盘配置再变更 LaunchAgent：避免配置保存失败时 plist 已被误删。
+        // 先落盘配置并同步到内存状态：即使后续 LaunchAgent 操作失败，也不会出现磁盘与运行态割裂。
         if let error = updated.save() {
             presentAlert(title: "设置保存失败", message: error)
             return false
         }
+        config = updated
+        hasLoadedValues = true
+        onSave?(updated)
 
         let wantsLaunchAtLogin = launchAtLoginSwitch.state == .on
         var disabledManagedLaunchAgent = false
@@ -329,6 +332,7 @@ extension SettingsWindowController {
                 ? LaunchAgent.install(executable: executable)
                 : LaunchAgent.uninstall()
             if let error {
+                updateDirtyState()
                 presentAlert(
                     title: "开机自启设置失败",
                     message: error
@@ -342,15 +346,12 @@ extension SettingsWindowController {
             ])
             if !wantsLaunchAtLogin, LaunchAgent.isManagedByLaunchd {
                 // uninstall() 只删 plist，不 bootout 当前 job（那会杀死自己）。
-                // 配置保存完成后再交给上层在空闲时正常退出。
+                // 配置保存完成后再交给上层在空闲时无缝重开为普通进程。
                 disabledManagedLaunchAgent = true
             }
         }
 
-        config = updated
-        hasLoadedValues = true
         updateDirtyState()
-        onSave?(updated)
         if disabledManagedLaunchAgent {
             onDisableLaunchAtLogin?()
         }

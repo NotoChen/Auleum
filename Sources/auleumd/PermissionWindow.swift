@@ -30,7 +30,8 @@ final class PermissionStatusModel {
             hasScreenRecording = screenRecording
             onChange?()
         }
-        if Permissions.usesCaptureHelper {
+        // 录屏已授权时不再反复拉起独立助手。
+        if Permissions.usesCaptureHelper && !hasScreenRecording {
             Permissions.refreshScreenRecordingAsync(force: true) { [weak self] freshScreen in
                 guard let self else { return }
                 let freshAccessibility = Permissions.hasAccessibility()
@@ -92,7 +93,8 @@ final class PermissionGuideController {
                 }
             )
             model.onChange = { [weak self] in
-                self?.refresh()
+                // 只刷新展示与完成态，不再递归调用 model.refresh() 避免重复拉起助手。
+                self?.renderAndCheckCompletion()
             }
             companion = controller
         }
@@ -127,6 +129,10 @@ final class PermissionGuideController {
         isRefreshing = true
         defer { isRefreshing = false }
         model.refresh()
+        renderAndCheckCompletion()
+    }
+
+    private func renderAndCheckCompletion() {
         companion?.render()
         if model.allGranted {
             guard !reportedGranted else { return }

@@ -131,9 +131,12 @@ public enum LaunchAgent {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        let exitDone = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exitDone.signal() }
         do {
             try process.run()
         } catch {
+            process.terminationHandler = nil
             return "\(error)"
         }
         let outputLock = NSLock()
@@ -147,8 +150,6 @@ public enum LaunchAgent {
             outputLock.unlock()
             readGroup.leave()
         }
-        let exitDone = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exitDone.signal() }
         if exitDone.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
             _ = exitDone.wait(timeout: .now() + 1)

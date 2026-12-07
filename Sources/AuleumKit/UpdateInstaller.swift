@@ -286,7 +286,15 @@ public enum UpdateInstaller {
         REAL_TARGET="$(cd "$(dirname "$TARGET")" && pwd -P)/$(basename "$TARGET")"
         LAUNCHD_LABEL="\(LaunchAgent.label)"
         USER_UID="$(id -u)"
-        if /bin/launchctl print "gui/$USER_UID/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+        AGENT_PLIST="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
+        USE_KICKSTART=0
+        if [ -f "$AGENT_PLIST" ] && /bin/launchctl print "gui/$USER_UID/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+            AGENT_EXEC="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$AGENT_PLIST" 2>/dev/null || true)"
+            if [ "$AGENT_EXEC" = "$REAL_TARGET/Contents/MacOS/auleumd" ] || [ "$AGENT_EXEC" = "$TARGET/Contents/MacOS/auleumd" ]; then
+                USE_KICKSTART=1
+            fi
+        fi
+        if [ "$USE_KICKSTART" = "1" ]; then
             /bin/launchctl kickstart -k "gui/$USER_UID/$LAUNCHD_LABEL" || /usr/bin/open "$TARGET"
         else
             /usr/bin/open "$TARGET"
@@ -294,9 +302,9 @@ public enum UpdateInstaller {
         i=0
         while [ "$i" -lt 150 ]; do
             # 不带 -a（BSD ps 的 -a 会覆盖 -u），并同时兼容真实路径与原路径，避免 symlink 误回滚。
-            if /bin/ps -u "$USER_UID" -ww -o command= \
-                | /usr/bin/grep -F -- "$REAL_TARGET/Contents/MacOS/auleumd" \
-                | /usr/bin/grep -v grep >/dev/null 2>&1; then
+            PS_OUT="$(/bin/ps -u "$USER_UID" -ww -o command=)"
+            if printf '%s\n' "$PS_OUT" | /usr/bin/grep -F -- "$REAL_TARGET/Contents/MacOS/auleumd" | /usr/bin/grep -v grep >/dev/null 2>&1 \
+               || printf '%s\n' "$PS_OUT" | /usr/bin/grep -F -- "$TARGET/Contents/MacOS/auleumd" | /usr/bin/grep -v grep >/dev/null 2>&1; then
                 rm -rf "$BACKUP"
                 echo "updated app is running"
                 exit 0
@@ -308,7 +316,7 @@ public enum UpdateInstaller {
         echo "updated app did not start; rolling back"
         rm -rf "$TARGET"
         [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET"
-        if /bin/launchctl print "gui/$USER_UID/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+        if [ "$USE_KICKSTART" = "1" ]; then
             /bin/launchctl kickstart -k "gui/$USER_UID/$LAUNCHD_LABEL" || /usr/bin/open "$TARGET"
         else
             /usr/bin/open "$TARGET"

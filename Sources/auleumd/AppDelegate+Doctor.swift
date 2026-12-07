@@ -45,8 +45,14 @@ extension AppDelegate {
         var lines: [String] = []
         let ax = Permissions.hasAccessibility()
         let screen = Permissions.hasScreenRecordingLive()
+        let helperPath = CaptureHelperClient.helperAppURL?.path ?? ""
         lines.append("权限 设备控制和数据访问：\(ax ? "已授权" : "缺失")")
-        lines.append("权限 录屏与系统录音：\(screen ? "已授权" : "缺失")")
+        lines.append("权限 录屏与系统录音：\(screen ? "已授权" : "缺失")（\(Permissions.usesCaptureHelper ? "独立按需助手" : "进程内")）")
+        if Permissions.usesCaptureHelper && !helperPath.isEmpty {
+            lines.append("采集助手：\(helperPath)")
+        }
+        lines.append("分屏排除：\(config.excludedDisplayUUIDs.count) 块")
+        lines.append("远控仅输入激活：\(config.remoteActivateOnInputOnly ? "开启" : "关闭")")
 
         let displayCount = mainState.displays
         if screen {
@@ -172,6 +178,10 @@ extension AppDelegate {
         let data: [String: String] = [
             "accessibility": ax ? "granted" : "missing",
             "screen_recording": screen ? "granted" : "missing",
+            "capture_helper": Permissions.usesCaptureHelper ? "helper" : "in-process",
+            "capture_helper_path": helperPath,
+            "excluded_displays": "\(config.excludedDisplayUUIDs.count)",
+            "remote_activate_on_input_only": config.remoteActivateOnInputOnly ? "on" : "off",
             "displays": "\(displayCount)",
             "output_blackout": mainState.veil
                 ? "active"
@@ -217,8 +227,7 @@ extension AppDelegate {
             "input_denied_blocked": "\(settings.inputCounters.deniedBlocked)",
             "overall": "pending",
         ]
-        let checksOK = ax
-            && screen
+        let veilReady = ax
             && blackoutSupported
             && tapOK
             && gestureTapOK
@@ -231,9 +240,18 @@ extension AppDelegate {
             && !mainState.degraded
             && mainState.controlServer
             && (!mainState.veil || mainState.shieldUp)
+        let checksOK = veilReady && screen
         var finalData = data
+        finalData["veil_ready"] = veilReady ? "ok" : "failed"
+        finalData["capture_ready"] = screen ? "ok" : "missing"
         finalData["overall"] = checksOK ? "ok" : "failed"
-        lines.append("结论：\(checksOK ? "全部关键项可用" : "存在缺失项，不能宣称可用")")
+        if checksOK {
+            lines.append("结论：全部关键项可用")
+        } else if veilReady {
+            lines.append("结论：核心防窥可用；录屏权限未授权（仅影响内置截图/录屏）")
+        } else {
+            lines.append("结论：存在缺失项，不能宣称可用")
+        }
         return ControlResponse(
             ok: checksOK,
             message: lines.joined(separator: "\n"),

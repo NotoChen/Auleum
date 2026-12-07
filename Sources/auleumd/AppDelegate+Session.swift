@@ -80,6 +80,17 @@ extension AppDelegate {
         guard !screens.isEmpty else {
             return .failure("没有可用的显示器，幕帘未开启")
         }
+        // 在写入任何会话字段之前先校验目标显示器，避免 `--display-id` 无效时残留半初始化状态。
+        let displaySelection = DisplaySelectionPolicy.select(
+            screens: screens,
+            excludedUUIDs: Set(config.excludedDisplayUUIDs),
+            overrideDisplayID: displayID
+        )
+        guard !displaySelection.targetDisplayIDs.isEmpty else {
+            return .failure(
+                displayID.map { "找不到显示器 ID \($0)" } ?? "没有可用的显示器"
+            )
+        }
         let effectiveMinutes = min(
             1440,
             max(
@@ -109,18 +120,6 @@ extension AppDelegate {
         protectionPrompted = false
         if hotkeysNeedRestart {
             startGlobalHotkeyIfPermitted()
-        }
-
-        let displaySelection = DisplaySelectionPolicy.select(
-            screens: screens,
-            excludedUUIDs: Set(config.excludedDisplayUUIDs),
-            overrideDisplayID: displayID
-        )
-        guard !displaySelection.targetDisplayIDs.isEmpty else {
-            sessionDisplayOverrideID = nil
-            return .failure(
-                displayID.map { "找不到显示器 ID \($0)" } ?? "没有可用的显示器"
-            )
         }
 
         func rollback(_ message: String) -> ControlResponse {
@@ -175,9 +174,10 @@ extension AppDelegate {
             auditReason: "session_start_\(trigger.rawValue)"
         )
         updateStatusItem()
+        let blackDisplaysCount = displaySelection.targetDisplayIDs.count
         audit.write("veil_on", [
             "displays": screens.count,
-            "black_displays": screens.count,
+            "black_displays": blackDisplaysCount,
             "trigger": trigger.rawValue,
             "scene": scene?.rawValue ?? "",
             "protection_minutes": effectiveMinutes,
@@ -199,7 +199,7 @@ extension AppDelegate {
 
         return ControlResponse(ok: true, message: "幕帘已开启", data: [
             "displays": "\(screens.count)",
-            "black_displays": "\(screens.count)",
+            "black_displays": "\(blackDisplaysCount)",
             "trigger": trigger.rawValue,
             "scene": scene?.rawValue ?? "",
             "protection_minutes": "\(effectiveMinutes)",
@@ -284,6 +284,7 @@ extension AppDelegate {
         }
         audit.write("session_summary", details)
         audit.flush()
+        reloadSessionSummaryAsync()
     }
 
     /// 没有可用验证方式时保持幕帘。gamma 幕帘不能显示文字，

@@ -3,7 +3,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 
-/// 独立按需录屏/截屏助手（打包在 Auleum.app/Contents/Helpers/AuleumCapture.app）。
+/// 独立按需录屏/截屏助手（运行路径：`~/Library/Application Support/Auleum/AuleumCapture.app`）。
 /// 由主程序通过 LaunchServices 拉起，拥有独立 TCC 归属，执行完毕即退出，不常驻。
 private func parseSocketPath(from args: [String]) -> String? {
     guard let idx = args.firstIndex(of: "--socket"), idx + 1 < args.count else {
@@ -48,6 +48,77 @@ private func connectUnixSocket(at path: String) -> Int32? {
     return fd
 }
 
+/// 串行化录制停止与退出，确保 SIGTERM/SIGINT 不会打断正在进行的 AVAssetWriter.finishWriting。
+private final class RecordingLifecycle {
+    private let fd: Int32
+    private let recorder: Recorder
+    private let lock = NSLock()
+    private var responseSent = false
+    private var stopInFlight = false
+    private let stopFinished = DispatchSemaphore(value: 0)
+    private var stopDone = false
+
+    init(fd: Int32, recorder: Recorder) {
+        self.fd = fd
+        self.recorder = recorder
+    }
+
+    func sendResponseAndCloseOnce(_ response: CaptureHelperResponse) {
+        lock.lock()
+        let already = responseSent
+        responseSent = true
+        lock.unlock()
+        guard !already else { return }
+        _ = CaptureHelperWire.writeMessage(response, to: fd)
+        Darwin.shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+    }
+
+    func finishAndExit(sendResultToClient: Bool) -> Never {
+        lock.lock()
+        if stopInFlight {
+            let alreadyDone = stopDone
+            lock.unlock()
+            if !alreadyDone {
+                _ = stopFinished.wait(timeout: .now() + 30.0)
+            }
+            exit(0)
+        }
+        stopInFlight = true
+        lock.unlock()
+
+        defer {
+            lock.lock()
+            stopDone = true
+            lock.unlock()
+            stopFinished.signal()
+        }
+
+        if sendResultToClient {
+            do {
+                let result = try recorder.stop()
+                sendResponseAndCloseOnce(CaptureHelperResponse(
+                    ok: true,
+                    recordingStopped: CaptureHelperStopResultPayload(result)
+                ))
+            } catch {
+                sendResponseAndCloseOnce(.failure("\(error)"))
+            }
+        } else {
+            _ = try? recorder.stop()
+            lock.lock()
+            let already = responseSent
+            responseSent = true
+            lock.unlock()
+            if !already {
+                Darwin.shutdown(fd, SHUT_RDWR)
+                Darwin.close(fd)
+            }
+        }
+        exit(0)
+    }
+}
+
 private func runRecordingSession(
     fd: Int32,
     request: CaptureHelperRequest,
@@ -61,21 +132,10 @@ private func runRecordingSession(
 
     let options = request.options?.captureOptions ?? CaptureOptions()
     let recorder = Recorder()
-    let writeLock = NSLock()
-    var finished = false
-
-    func sendOnce(_ response: CaptureHelperResponse) {
-        writeLock.lock()
-        let already = finished
-        finished = true
-        writeLock.unlock()
-        guard !already else { return }
-        _ = CaptureHelperWire.writeMessage(response, to: fd)
-        Darwin.close(fd)
-    }
+    let lifecycle = RecordingLifecycle(fd: fd, recorder: recorder)
 
     recorder.onUnexpectedStop = { reason in
-        sendOnce(CaptureHelperResponse(
+        lifecycle.sendResponseAndCloseOnce(CaptureHelperResponse(
             ok: false,
             error: reason,
             unexpectedStopReason: reason
@@ -127,11 +187,10 @@ private func runRecordingSession(
             throw CaptureError.underlying("不支持的录制动作")
         }
     } catch {
-        sendOnce(.failure("\(error)"))
+        lifecycle.sendResponseAndCloseOnce(.failure("\(error)"))
         exit(0)
     }
 
-    // 告知主进程录制已启动，随后在同一个连接上等待 stop 指令或父进程断开。
     guard CaptureHelperWire.writeMessage(
         CaptureHelperResponse(ok: true, recordingStarted: true),
         to: fd
@@ -145,41 +204,27 @@ private func runRecordingSession(
     signal(SIGINT, SIG_IGN)
     let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
     termSource.setEventHandler {
-        _ = try? recorder.stop()
-        Darwin.close(fd)
-        exit(0)
+        lifecycle.finishAndExit(sendResultToClient: false)
     }
     termSource.resume()
 
     let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .userInitiated))
     intSource.setEventHandler {
-        _ = try? recorder.stop()
-        Darwin.close(fd)
-        exit(0)
+        lifecycle.finishAndExit(sendResultToClient: false)
     }
     intSource.resume()
 
     if let next = CaptureHelperWire.readMessage(CaptureHelperRequest.self, from: fd),
        next.action == .recordStop,
        next.token == request.token {
-        do {
-            let result = try recorder.stop()
-            sendOnce(CaptureHelperResponse(
-                ok: true,
-                recordingStopped: CaptureHelperStopResultPayload(result)
-            ))
-        } catch {
-            sendOnce(.failure("\(error)"))
-        }
+        lifecycle.finishAndExit(sendResultToClient: true)
     } else {
         // 主进程关闭连接或崩溃：主动收尾 mp4 并退出，避免遗留孤儿进程。
-        _ = try? recorder.stop()
-        Darwin.close(fd)
+        lifecycle.finishAndExit(sendResultToClient: false)
     }
-    exit(0)
 }
 
-private func runOneShot(fd: Int32, request: CaptureHelperRequest) -> Never {
+private func runWorkOnBackground(fd: Int32, request: CaptureHelperRequest) -> Never {
     let response: CaptureHelperResponse
     switch request.action {
     case .preflight:
@@ -299,10 +344,6 @@ private func runOneShot(fd: Int32, request: CaptureHelperRequest) -> Never {
 
     _ = CaptureHelperWire.writeMessage(response, to: fd)
     Darwin.close(fd)
-    // preflight / requestAccess 极快结束，用 _exit 避免多余的退出钩子开销。
-    if request.action == .preflight || request.action == .requestAccess {
-        _exit(0)
-    }
     exit(0)
 }
 
@@ -324,12 +365,32 @@ guard let request = CaptureHelperWire.readMessage(CaptureHelperRequest.self, fro
     exit(1)
 }
 
-if let expectedToken = ProcessInfo.processInfo.environment["AULEUM_CAPTURE_TOKEN"],
-   !expectedToken.isEmpty,
-   request.token != expectedToken {
+// Fail-closed：必须通过环境变量拿到主进程颁发的一次性随机令牌。
+guard let expectedToken = ProcessInfo.processInfo.environment["AULEUM_CAPTURE_TOKEN"],
+      !expectedToken.isEmpty,
+      request.token == expectedToken else {
     _ = CaptureHelperWire.writeMessage(CaptureHelperResponse.failure("令牌校验失败"), to: fd)
     Darwin.close(fd)
     exit(1)
 }
 
-runOneShot(fd: fd, request: request)
+// preflight / requestAccess 不涉及 ScreenCaptureKit 或主队列回调，直接快速返回并 _exit。
+if request.action == .preflight {
+    let granted = CGPreflightScreenCaptureAccess()
+    _ = CaptureHelperWire.writeMessage(CaptureHelperResponse(ok: true, granted: granted), to: fd)
+    Darwin.close(fd)
+    _exit(0)
+}
+if request.action == .requestAccess {
+    let granted = CGRequestScreenCaptureAccess()
+    _ = CaptureHelperWire.writeMessage(CaptureHelperResponse(ok: true, granted: granted), to: fd)
+    Darwin.close(fd)
+    _exit(0)
+}
+
+// 所有 SCK 采集与录制放在后台线程执行，主线程驱动 RunLoop.main，
+// 确保 Recorder.onUnexpectedStop 与任何主线程派发都能及时执行、永不死锁。
+DispatchQueue.global(qos: .userInitiated).async {
+    runWorkOnBackground(fd: fd, request: request)
+}
+RunLoop.main.run()

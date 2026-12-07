@@ -62,8 +62,11 @@ public final class HealthWatchdog {
                 self.lastHeartbeat = Self.now()
                 self.lock.unlock()
             }
+            timer.tolerance = min(0.25, self.interval * 0.25)
             RunLoop.main.add(timer, forMode: .common)
+            self.lock.lock()
             self.mainTimer = timer
+            self.lock.unlock()
         }
 
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -86,27 +89,22 @@ public final class HealthWatchdog {
         lock.lock()
         running = false
         generation &+= 1
-        let stoppedGeneration = generation
         let currentSource = source
         source = nil
+        let currentMainTimer = mainTimer
+        mainTimer = nil
         lock.unlock()
 
         currentSource?.setEventHandler {}
         currentSource?.cancel()
 
-        if Thread.isMainThread {
-            mainTimer?.invalidate()
-            mainTimer = nil
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                // 若在 stop() 之后又执行了 start()，generation 已前进，绝不误杀新计时器。
-                self.lock.lock()
-                let shouldInvalidate = self.generation == stoppedGeneration
-                self.lock.unlock()
-                if shouldInvalidate {
-                    self.mainTimer?.invalidate()
-                    self.mainTimer = nil
+        // 提前摘出 mainTimer 局部引用，确保在后台线程 deinit 时仍能安全回主线程销毁，绝不泄漏。
+        if let currentMainTimer {
+            if Thread.isMainThread {
+                currentMainTimer.invalidate()
+            } else {
+                DispatchQueue.main.async {
+                    currentMainTimer.invalidate()
                 }
             }
         }

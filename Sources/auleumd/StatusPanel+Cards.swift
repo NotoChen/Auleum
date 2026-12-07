@@ -123,10 +123,15 @@ final class DashboardHeroView: NSView {
             )
             toggleButton.isEnabled = true
         case .active:
-            eyebrow.stringValue = snapshot.scene.map {
+            let partialBadge = (snapshot.totalDisplayCount > 1 && snapshot.coveredDisplayCount < snapshot.totalDisplayCount)
+                ? " · \(snapshot.coveredDisplayCount)/\(snapshot.totalDisplayCount) 屏"
+                : ""
+            eyebrow.stringValue = (snapshot.scene.map {
                 "VISIBILITY OFF · \($0.title)"
-            } ?? "VISIBILITY OFF"
-            title.stringValue = "幕帘已遮挡"
+            } ?? "VISIBILITY OFF") + partialBadge
+            title.stringValue = partialBadge.isEmpty
+                ? "幕帘已遮挡"
+                : "幕帘已遮挡（\(snapshot.coveredDisplayCount)/\(snapshot.totalDisplayCount) 屏）"
             let scenePrefix = snapshot.scene.map { "\($0.title) · " } ?? ""
             detail.stringValue = "\(scenePrefix)双击 Esc 或按 \(snapshot.hotkey) 解除"
             toggleButton.setTitle("解除幕帘")
@@ -369,6 +374,11 @@ final class DashboardUpdateCard: NSView {
             title.stringValue = "正在安装更新"
             detail.stringValue = "\(AuleumBrand.displayName)即将重启…"
             actionButton.isHidden = true
+        case .upToDate where state.isManual:
+            isHiddenState = false
+            title.stringValue = "已是最新版本"
+            detail.stringValue = "当前版本 v\(state.currentVersion) 无需更新"
+            actionButton.isHidden = true
         case .failed where state.isManual:
             isHiddenState = false
             title.stringValue = "更新检查失败"
@@ -380,7 +390,9 @@ final class DashboardUpdateCard: NSView {
             isHiddenState = true
         }
         icon.setColor(
-            state.phase == .failed ? AuleumTheme.danger : AuleumTheme.accent
+            state.phase == .failed
+                ? AuleumTheme.danger
+                : (state.phase == .upToDate ? AuleumTheme.success : AuleumTheme.accent)
         )
         setAccessibilityLabel(
             "\(title.stringValue)：\(detail.stringValue)"
@@ -597,6 +609,16 @@ final class DashboardRemoteCard: NSView {
 
 final class DashboardPermissionCard: NSView {
     var onOpen: (() -> Void)?
+    private let titleLabel = AuleumTheme.label(
+        "系统权限还不完整",
+        size: 11,
+        weight: .semibold
+    )
+    private let detailLabel = AuleumTheme.label(
+        "打开系统设置，把\(AuleumBrand.displayName)拖进对应列表。",
+        size: 9.5,
+        color: AuleumTheme.secondaryInk
+    )
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -607,17 +629,7 @@ final class DashboardPermissionCard: NSView {
             color: AuleumTheme.warning,
             size: 30
         )
-        let title = AuleumTheme.label(
-            "系统权限还不完整",
-            size: 11,
-            weight: .semibold
-        )
-        let detail = AuleumTheme.label(
-            "打开系统设置，把\(AuleumBrand.displayName)拖进对应列表。",
-            size: 9.5,
-            color: AuleumTheme.secondaryInk
-        )
-        let textStack = AuleumTheme.stack([title, detail], spacing: 2)
+        let textStack = AuleumTheme.stack([titleLabel, detailLabel], spacing: 2)
         let button = AuleumButton(
             title: "打开设置",
             style: .secondary,
@@ -639,6 +651,16 @@ final class DashboardPermissionCard: NSView {
             row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
         updateAppearance()
+    }
+
+    func update(hasAccessibility: Bool, hasScreenRecording: Bool) {
+        if hasAccessibility && !hasScreenRecording {
+            titleLabel.stringValue = "防窥已可用，录屏未授权"
+            detailLabel.stringValue = "核心黑幕无需录屏权限；如需截图/录屏，请授权录屏（免重启）。"
+        } else {
+            titleLabel.stringValue = "系统权限还不完整"
+            detailLabel.stringValue = "打开系统设置，把\(AuleumBrand.displayName)拖进对应列表（免重启）。"
+        }
     }
 
     @available(*, unavailable)

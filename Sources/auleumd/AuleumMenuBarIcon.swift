@@ -6,11 +6,55 @@ enum AuleumGlyph {
     /// itself with a transparent background. The artwork was generated
     /// with the image model; the PNGs in Resources are the template
     /// renderings (18/36/54 px).
-    static func image() -> NSImage {
-        if let image = menuBarImage {
-            return image
+    enum BadgeState {
+        case idle
+        case active
+        case recording
+        case degraded
+    }
+
+    static func image(state: BadgeState = .idle) -> NSImage {
+        let base = menuBarImage ?? fallbackImage
+        guard state != .idle else { return base }
+        return badgedImage(base: base, state: state)
+    }
+
+    private static func badgedImage(base: NSImage, state: BadgeState) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let rendered = NSImage(size: size, flipped: false) { rect in
+            // 绘制时按当前菜单栏明暗模式将模板图标着色，避免暗色菜单栏下发黑。
+            let tinted = NSImage(size: rect.size, flipped: false) { inner in
+                base.draw(in: inner)
+                NSColor.labelColor.set()
+                inner.fill(using: .sourceAtop)
+                return true
+            }
+            tinted.draw(in: rect)
+
+            let dotSize: CGFloat = 5.0
+            let dotRect = NSRect(
+                x: rect.maxX - dotSize - 0.5,
+                y: 0.5,
+                width: dotSize,
+                height: dotSize
+            )
+            let color: NSColor
+            switch state {
+            case .idle:
+                color = .clear
+            case .active:
+                color = NSColor(srgbRed: 0.90, green: 0.64, blue: 0.24, alpha: 1.0)
+            case .recording:
+                color = NSColor(srgbRed: 0.92, green: 0.26, blue: 0.23, alpha: 1.0)
+            case .degraded:
+                color = NSColor(srgbRed: 0.95, green: 0.55, blue: 0.16, alpha: 1.0)
+            }
+            color.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+            return true
         }
-        return fallbackImage
+        rendered.isTemplate = false
+        return rendered
     }
 
     private static let menuBarImage: NSImage? = {

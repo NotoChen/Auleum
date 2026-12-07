@@ -35,7 +35,9 @@
   "automaticUpdateChecksEnabled": true,
   "automaticUpdateInstallsEnabled": true,
   "remoteCompatibilityEnabled": true,
-  "remoteAutoDetectEnabled": true
+  "remoteAutoDetectEnabled": true,
+  "remoteActivateOnInputOnly": true,
+  "excludedDisplayUUIDs": []
 }
 ```
 
@@ -51,6 +53,7 @@
 | `veilColor` | `#RRGGBB` | 输出层 gamma 幕帘的纯色；不含透明度。 |
 | `defaultProtectionMinutes` | 0–1440 分钟 | 普通起幕的默认倒计时；`0` 表示不限时。到点只发起验证，不自动撤幕。 |
 | `clamshellModeEnabled` | 布尔 | 请求屏幕/系统防休眠断言。真实合盖是否继续运行仍由 macOS 电源策略决定。 |
+| `excludedDisplayUUIDs` | 字符串数组 | 按显示器持久 UUID 排除不参与遮挡的屏幕（支持在「设置 → 通用」勾选）；全部排除时自动兜底遮挡全部屏幕。 |
 
 gamma 幕帘不支持图片或文字：gamma 表没有空间信息，任何可见内容都会进入 framebuffer，破坏 Agent 采集透明性。
 
@@ -59,7 +62,8 @@ gamma 幕帘不支持图片或文字：gamma 表没有空间信息，任何可�
 | 字段 | 默认值 | 说明 |
 |---|:---:|---|
 | `remoteCompatibilityEnabled` | `true` | 幕帘期间放行已知远控进程的输入、显示鼠标指针并放行系统手势；本机物理键鼠仍然拦截。 |
-| `remoteAutoDetectEnabled` | `true` | 扫描 `UURemote`、`SunloginClient`、`AnyDesk`、`RustDesk`、`ToDesk`、`TeamViewer`、`Screen Sharing`、`ARDAgent`、Chrome Remote Desktop、VNC、NoMachine、Splashtop、LogMeIn 等进程，检测到时自动进入远程兼容模式。 |
+| `remoteAutoDetectEnabled` | `true` | 扫描 `UURemote`、`SunloginClient`、`AnyDesk`、`RustDesk`、`ToDesk`、`TeamViewer`、`Parsec`、`Screen Sharing`、`ARDAgent`、Chrome Remote Desktop、VNC、NoMachine、Splashtop、LogMeIn 等进程，检测到时自动进入远程兼容模式。 |
+| `remoteActivateOnInputOnly` | `true` | 仅当收到来自远控进程或虚拟 HID 的实际输入时才激活远程兼容模式（`auto-active`），常驻后台远控进程无操作时保持待命（`auto-standby`），连续 5 分钟无远控输入后自动回落。 |
 
 远程兼容模式只改变远控输入的放行方式，不会放行物理键鼠。gamma 幕帘不创建覆盖窗口，远控和 Agent 的合成点击直接落到下层应用；远控模式下切幕后 Auleum 会主动让出应用焦点，保证远控键盘有前台应用可接收。手动开关可用状态面板的「远程兼容」卡片或命令行：
 

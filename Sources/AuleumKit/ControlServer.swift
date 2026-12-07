@@ -129,6 +129,7 @@ public final class ControlServer {
     }
 
     public func start(handler: @escaping Handler) throws {
+        stop()
         self.handler = handler
         try startServer()
     }

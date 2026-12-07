@@ -41,7 +41,7 @@ flowchart LR
 ## 主要能力
 
 - **物理输入拦截**：按事件来源区分物理、远控和合成输入；物理键鼠、滚轮、触控板和系统手势被吞掉，Agent 的合成点击和键盘正常送达。
-- **远程控制兼容**：默认开启。识别 UU 远程、向日葵、AnyDesk、RustDesk、ToDesk、TeamViewer、屏幕共享等进程；幕帘期间放行远控键鼠、显示鼠标指针、放行系统手势，并允许远控端用双击 Esc 或撤幕快捷键发起验证，本机物理键鼠仍然拦截。gamma 幕帘没有覆盖窗口，远控和 Agent 的合成点击会直接落到下层应用；远控模式下切幕后 Auleum 主动让出应用焦点，键盘输入留给前台应用。可自动识别，也可用状态面板或 `auleumctl remote on|off|auto` 手动切换。远控输入发起的撤幕在开启密码兜底后使用系统密码面板，未开启兜底时保持幕帘并记录提示，因为 Touch ID 需要本地手指；本机物理输入仍优先 Touch ID。
+- **远程控制兼容**：默认开启。识别 UU 远程、向日葵、AnyDesk、RustDesk、ToDesk、TeamViewer、Parsec、屏幕共享等进程；默认开启「仅远控输入时激活」（常驻远控守护进程未操控时停留在待命态 `auto-standby`，不削弱本机手势拦截与隐藏光标，收到第一帧远控输入即切入 `auto-active` 并在 5 分钟空闲后自动回落）。幕帘期间放行远控键鼠、显示鼠标指针、放行系统手势，并允许远控端用双击 Esc 或撤幕快捷键发起验证，本机物理键鼠仍然拦截。gamma 幕帘没有覆盖窗口，远控和 Agent 的合成点击会直接落到下层应用；远控模式下切幕后主动让出应用焦点，键盘输入留给前台应用。可自动识别，也可用状态面板或 `auleumctl remote on|off|auto` 手动切换。远控输入发起的撤幕在开启密码兜底后使用系统密码面板，未开启兜底时保持幕帘并记录提示，因为 Touch ID 需要本地手指；本机物理输入仍优先 Touch ID。
 - **默认 Touch ID 出口**：双击 <kbd>Esc</kbd>、长按 <kbd>Esc</kbd>、全局快捷键、`auleumctl off` 都进入同一个验证流程；验证界面是幕帘内的自定义 Touch ID 卡片（指纹比对仍由系统完成），不会弹系统认证面板；认证失败或取消时回到幕帘。密码兜底默认关闭，开启后 Touch ID 不可用、验证失败或锁定时改用系统密码面板，期间物理键鼠放行给面板，合成输入仍被拦截。Touch ID 不可用、权限撤销、tap 失效、覆盖失败或睡眠时都保持幕帘；锁屏时让系统登录界面可见、解锁后立即补涂，幕帘状态不撤销。`panic` 和结束进程是仅有的应急出口，不走认证。
 - **场景**：离开、会议、访客、专注四套预设，可独立配置保护时长和快捷键。
 - **自动化**：空闲自动起幕、每日定时保护、默认保护时长；所有自动路径只负责起幕或发起 Touch ID，不会自动解锁。
@@ -72,21 +72,25 @@ INSTALL=1 ./Scripts/make_app.sh
 
 发布包见 [GitHub Releases](https://github.com/NotoChen/Auleum/releases)：每个版本提供 `Auleum-<version>.dmg`、`Auleum-<version>.zip` 和对应的 SHA-256 校验文件。应用内置更新检查，默认会自动下载并安装新版本；也可以在「设置 → 更新」里关闭自动检查或手动触发。
 
-项目使用 ad-hoc 签名，没有 Apple Developer ID 公证；在解决签名与公证之前，`brew` 也无法绕过 Gatekeeper。首次打开若被 Gatekeeper 拦截，请右键 `Auleum.app` →「打开」，或执行：
+项目使用 ad-hoc 签名，没有 Apple Developer ID 公证；在解决签名与公证之前，`brew` 也无法绕过 Gatekeeper。首次打开若被 Gatekeeper 拦截（macOS 15+ 已移除 Finder「右键 → 打开」绕过），二选一：
+
+1. 终端清除隔离标记（推荐）：
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Auleum.app
 ```
 
-首次启动后，在「系统设置 → 隐私与安全性」授予两项权限：
+2. 尝试双击打开一次后，前往「系统设置 → 隐私与安全性」底部点击「仍要打开」。
 
-1. **录屏与系统录音**：截图和录屏。
-2. **设备控制和数据访问**：事件拦截。macOS 26/27 使用这个名称；更早版本在「辅助功能」中授权。
+首次启动后，在「系统设置 → 隐私与安全性」授予两项权限（**均无需重启主程序**）：
 
-设置页和权限引导会显示可拖拽的 app 图标；两项权限都变绿后浮窗自动收起。
+1. **设备控制和数据访问**（旧版 macOS 为「辅助功能」）：主防窥与物理键鼠拦截，勾上即刻生效；只授此项即可直接开启幕帘防窥。
+2. **录屏与系统录音**：供内置截图、录屏与窗口枚举使用。采集由独立按需助手在后台按次拉起执行，授权时助手未运行，**不会触发主程序「退出并重新打开」弹窗**。
+
+设置页和权限引导会显示可拖拽的图标；两项权限都变绿后浮窗自动收起。
 
 > [!WARNING]
-> ad-hoc 代码身份会随构建变化。重装后需要在两个权限面板里取消再勾选一次，然后重启 Auleum。
+> ad-hoc 代码身份会随构建变化。重装后需要在权限面板里移除旧项再拖入当前版本重新勾选（免重启）。
 
 ## 使用
 
@@ -218,6 +222,8 @@ auleum://settings
 | `automaticUpdateInstallsEnabled` | `true` | 自动下载、校验并安装新版本 |
 | `holdToAuthSeconds` | `2` | 长按 Esc 的认证阈值 |
 | `defaultProtectionMinutes` | `0` | 默认保护时长，0 表示不限时 |
+| `remoteActivateOnInputOnly` | `true` | 仅收到远控输入时激活远程兼容（5 分钟空闲回落待命） |
+| `excludedDisplayUUIDs` | `[]` | 按显示器持久 UUID 排除不遮挡的屏幕（全排除时自动兜底全部） |
 
 完整字段、取值范围和场景配置见 [docs/configuration.md](docs/configuration.md)。
 
@@ -240,7 +246,7 @@ auleum://settings
 
 ## 设计与可靠性
 
-权限只授予 `auleumd` 一处；Agent 通过 `auleumctl` 连接本地 socket，自身不持有屏幕录制权限。输入拦截、gamma 补涂、采集 broker 和 Touch ID 都在同一个常驻进程内。
+主程序 `auleumd` 负责菜单栏 UI、gamma 幕帘、输入拦截与 Touch ID；ScreenCaptureKit 截图、录屏和窗口枚举由独立按需助手 `AuleumCapture.app`（运行时同步到主包之外并经 LaunchServices 拉起）执行，拥有独立 TCC 归属且不常驻，授权录屏时无需重启主程序。Agent 通过 `auleumctl` 连接本地 socket，自身不持有录屏权限。
 
 单实例、LaunchAgent、录制分片、审计哈希链、稳定屏幕身份、多屏热插拔先遮后换、gamma 精度、崩溃恢复、tap 失效 watchdog、主线程心跳和失败保持幕帘等设计见 [docs/architecture.md](docs/architecture.md)。
 
@@ -258,7 +264,7 @@ auleum://settings
 ./Scripts/test.sh
 ```
 
-只依赖 Command Line Tools；脚本会处理 Swift Testing 宏插件路径，用 Xcode 工具链时也可以直接 `swift test`。最近一次源码测试：**93 tests / 14 suites**。仓库不包含 CI；发布和产物校验走本地脚本。
+只依赖 Command Line Tools；脚本会处理 Swift Testing 宏插件路径，用 Xcode 工具链时也可以直接 `swift test`。最近一次源码测试：**113 tests / 19 suites**。仓库不包含 CI；发布和产物校验走本地脚本。
 
 测试机为 Apple M1、双屏、macOS 27.2；代码目标 macOS 14+，但 macOS 14/15 的 gamma、权限面板和 ScreenCaptureKit 行为仍需单独实测。历史验证记录见 [docs/verification.md](docs/verification.md)。
 

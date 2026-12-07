@@ -283,7 +283,8 @@ public final class AuditLog {
         var totalBlocked = 0
 
         for line in text.split(separator: "\n") {
-            guard let data = line.data(using: .utf8),
+            guard line.contains("\"session_summary\""),
+                  let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   obj["event"] as? String == "session_summary" else {
                 continue

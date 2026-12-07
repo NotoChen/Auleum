@@ -21,6 +21,8 @@ struct DashboardSnapshot {
     var remoteTools: [String] = []
     var remoteCompatibilityEnabled = false
     var sessionSummary: AuditLog.SessionSummary?
+    var coveredDisplayCount = 0
+    var totalDisplayCount = 0
 
     var permissionsReady: Bool {
         hasAccessibility && hasScreenRecording
@@ -86,7 +88,9 @@ final class StatusPopoverController: NSObject, NSPopoverDelegate {
             },
             checkForUpdates: { [weak self] in
                 guard let self else { return }
-                self.perform(self.actions.checkForUpdates)
+                // 检查更新与切换远程兼容为就地反馈动作，保持弹窗打开以便用户直接看到结果。
+                self.actions.checkForUpdates()
+                self.dashboard.refreshNow()
             },
             installUpdate: { [weak self] in
                 guard let self else { return }
@@ -94,7 +98,8 @@ final class StatusPopoverController: NSObject, NSPopoverDelegate {
             },
             toggleRemoteMode: { [weak self] in
                 guard let self else { return }
-                self.perform(self.actions.toggleRemoteMode)
+                self.actions.toggleRemoteMode()
+                self.dashboard.refreshNow()
             }
         )
         dashboard = DashboardViewController(provider: provider, actions: wrapped)
@@ -349,6 +354,10 @@ final class DashboardViewController: NSViewController {
         self.timer = timer
     }
 
+    func refreshNow() {
+        update()
+    }
+
     func stop() {
         timer?.invalidate()
         timer = nil
@@ -392,6 +401,10 @@ final class DashboardViewController: NSViewController {
         quickPanel.update(snapshot: snapshot)
         statsStrip.update(summary: snapshot.sessionSummary)
         statsStrip.isHidden = snapshot.sessionSummary == nil
+        permissionCard.update(
+            hasAccessibility: snapshot.hasAccessibility,
+            hasScreenRecording: snapshot.hasScreenRecording
+        )
         permissionCard.isHidden = snapshot.permissionsReady
         versionLabel.stringValue = "v\(snapshot.version)"
         onPreferredSizeChange?()
