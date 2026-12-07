@@ -115,14 +115,17 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
         let degraded = ProcessInfo.processInfo.environment[
             "AULEUM_UI_PREVIEW_DEGRADED"
         ] == "1"
-        var updateState = UpdateState(currentVersion: "0.0.1")
+        let previewVersion = ProcessInfo.processInfo.environment[
+            "AULEUM_UI_PREVIEW_VERSION"
+        ] ?? "0.1.2"
+        var updateState = UpdateState(currentVersion: previewVersion)
         if let mode = ProcessInfo.processInfo.environment[
             "AULEUM_UI_PREVIEW_UPDATE"
         ] {
-            updateState.latestVersion = "0.0.2"
-            updateState.title = "Auleum 0.0.2"
-            updateState.message = "发现新版本 v0.0.2"
-            updateState.notes = "修复更新检查与安装流程。"
+            updateState.latestVersion = "0.2.0"
+            updateState.title = "Auleum 0.2.0"
+            updateState.message = "发现新版本 v0.2.0"
+            updateState.notes = "优化远程兼容与采集助手性能。"
             updateState.releasePageURL = URL(
                 string: "https://github.com/NotoChen/Auleum/releases"
             )
@@ -132,7 +135,7 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
             case "ready":
                 updateState.phase = .ready
                 updateState.canInstall = true
-                updateState.message = "v0.0.2 已通过 SHA-256 和签名校验"
+                updateState.message = "v0.2.0 已通过 SHA-256 和签名校验"
             case "failed":
                 updateState.phase = .failed
                 updateState.isManual = true
@@ -141,6 +144,9 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
                 break
             }
         }
+        let remoteActive = ProcessInfo.processInfo.environment[
+            "AULEUM_UI_PREVIEW_REMOTE_ACTIVE"
+        ] == "1"
         let snapshot = DashboardSnapshot(
             veilState: authMode != nil
                 ? .authenticating
@@ -166,8 +172,22 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
             protectionRemaining: isIdle ? nil : "01:17:43",
             hasAccessibility: !missingPermissions,
             hasScreenRecording: !missingPermissions,
-            version: "0.0.1",
-            update: updateState
+            version: previewVersion,
+            update: updateState,
+            remoteMode: remoteActive,
+            remoteModeSource: remoteActive ? "auto-active" : "auto-standby",
+            remoteTools: ["UU 远程"],
+            remoteCompatibilityEnabled: true,
+            sessionSummary: AuditLog.SessionSummary(
+                sessionCount: 18,
+                totalDurationSeconds: 14_700,
+                lastDurationSeconds: 2537,
+                lastReason: "touchid",
+                lastEndedAt: nil,
+                totalPhysicalBlocked: 342
+            ),
+            coveredDisplayCount: 2,
+            totalDisplayCount: 2
         )
         let controller = DashboardViewController(
             provider: { snapshot },
@@ -196,6 +216,9 @@ final class UIPreviewAppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         controller.start()
         window.setContentSize(controller.preferredPopoverSize)
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.cornerRadius = 18
+        window.contentView?.layer?.masksToBounds = true
         window.center()
         windows.append(window)
         report("dashboard", window: window)

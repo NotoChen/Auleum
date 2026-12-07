@@ -81,11 +81,20 @@ enum AuleumTheme {
 
 enum AuleumAppIcon {
     static func bundled(pointSize: CGFloat) -> NSImage? {
-        guard let url = Bundle.main.url(
+        if let url = Bundle.main.url(
             forResource: "AppIcon",
             withExtension: "icns"
-        ) else { return nil }
-        return image(at: url, pointSize: pointSize)
+        ) {
+            return image(at: url, pointSize: pointSize)
+        }
+        #if DEBUG
+        let devURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Resources/AppIcon.icns")
+        if FileManager.default.fileExists(atPath: devURL.path) {
+            return image(at: devURL, pointSize: pointSize)
+        }
+        #endif
+        return nil
     }
 
     static func image(at url: URL, pointSize: CGFloat) -> NSImage? {

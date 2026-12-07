@@ -29,6 +29,22 @@ public final class AuditLog {
         public let lastReason: String?
         public let lastEndedAt: String?
         public let totalPhysicalBlocked: Int
+
+        public init(
+            sessionCount: Int,
+            totalDurationSeconds: Int,
+            lastDurationSeconds: Int?,
+            lastReason: String?,
+            lastEndedAt: String?,
+            totalPhysicalBlocked: Int
+        ) {
+            self.sessionCount = sessionCount
+            self.totalDurationSeconds = totalDurationSeconds
+            self.lastDurationSeconds = lastDurationSeconds
+            self.lastReason = lastReason
+            self.lastEndedAt = lastEndedAt
+            self.totalPhysicalBlocked = totalPhysicalBlocked
+        }
     }
 
     private static let maxLogBytes: off_t = 20 * 1024 * 1024
