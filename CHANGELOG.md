@@ -2,6 +2,15 @@
 
 本项目使用语义化版本号。0.x 版本仍可能调整配置字段和界面结构。
 
+## 0.1.3 — 2026-12-07
+
+### CLI 生态、菜单栏倒计时与工程化分发
+
+- **一键安装 `auleumctl` 到 `PATH`**：在「设置 → 通用」新增命令行工具卡片，优先无密码直链到 `/opt/homebrew/bin/auleumctl`（或提权链接 `/usr/local/bin/auleumctl`），内置非幕帘文件冲突保护，支持一键移除链接。
+- **Shell 自动补全**：新增 `auleumctl completion zsh` 与 `auleumctl completion bash`，覆盖全部子命令、场景预设名和选项参数。
+- **菜单栏精简倒计时**：定时保护期间可选在菜单栏图标旁显示剩余时长（如 `42m`、`1h15m`、`<1m`），待命或不限时自动还原为纯图标；对应配置 `showMenuBarCountdown`（默认开启）。
+- **Homebrew Cask 与 Apple Silicon CI/Release**：新增 GitHub Actions Apple Silicon（`macos-15`）CI 与 `v*` tag 自动发布流水线，支持 `brew install --cask --no-quarantine notochen/tap/auleum` 一行安装并自动暴露 `auleumctl`；明确仅面向 Apple Silicon（macOS 14+），文档默认切换为英文 README（保留 `README.zh-CN.md`）。
+
 ## 0.1.2 — 2026-12-07
 
 ### 严重回归修复与深度加固

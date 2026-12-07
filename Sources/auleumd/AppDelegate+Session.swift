@@ -231,6 +231,7 @@ extension AppDelegate {
         protectionItem?.cancel()
         protectionItem = nil
         protectionDeadline = nil
+        syncStatusCountdownTimer()
         // 先恢复屏幕，再放行物理输入。反过来会留下几毫秒“看不见但能点”的窗口。
         shield.lower()
         inputGuard.setEnabled(false)
@@ -545,6 +546,8 @@ extension AppDelegate {
         sessionProtectionMinutes = min(1440, max(0, minutes))
         guard sessionProtectionMinutes > 0, veilOn else {
             audit.write("protection_cleared", ["reason": auditReason])
+            syncStatusCountdownTimer()
+            updateStatusItem()
             return
         }
         let seconds = TimeInterval(sessionProtectionMinutes * 60)
@@ -560,6 +563,8 @@ extension AppDelegate {
         }
         protectionItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+        syncStatusCountdownTimer()
+        updateStatusItem()
     }
 
     func protectionExpired() {

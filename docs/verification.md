@@ -8,6 +8,8 @@ Auleum 的采集透明性和失败保护来自实测，不是推断。旧版本�
 
 ## 当前源码
 
+2026-12-07（0.1.3 CLI 生态、菜单栏倒计时与工程化发布）：新增设置页一键链接 `auleumctl` 到 `PATH`（优先 `/opt/homebrew/bin`、安全防冲突覆盖）、`auleumctl completion zsh|bash` 自动补全、定时保护期间菜单栏可选精简倒计时（`showMenuBarCountdown`，15 秒低功耗刷新）；补充 GitHub Actions Apple Silicon CI 与自动发布工作流、Homebrew Cask（`notochen/tap/auleum`）及英文默认 README；124 个 Swift Testing 单元测试（20 个 Suite）全部通过。
+
 2026-12-07（0.1.2 反向审查回归修复与并发深度加固）：修复 0.1.1 引入的两处递归 `NSLock` 死锁（`InputGuard` 物理按 `Esc`、`CaptureHelperClient.stopRecording()`），补全 `InputGuard` 快捷键起幕修饰键防黏连与 `TapThread` 同步退出、`CaptureHelperClient` IO 引用计数 FD 与 `.starting` 中止、`Shield.restoreLevel()` / 硬件镜像屏刷新 / `rebuildIfNeeded()` 分屏保留、`ControlServer` `panic` 抗拥塞与 `HealthWatchdog` 心跳竞态；同时补齐 `doctor` 主线程同步防闪屏、自动化空闲停表、`UpdateStateMachine` 手动已是最新自动收起与菜单栏徽点缓存。`./Scripts/test.sh` 为 **118 tests / 19 suites** 全通过（含真实 socketpair 录屏起停/中止与 24 并发慢命令下 `panic` 回归测试）。
 
 2026-12-07（0.1.1 独立按需采集助手与全项目加固）：将 ScreenCaptureKit 截图、录屏和窗口枚举拆分至独立按需助手 `AuleumCapture.app`（运行时自动同步到 `~/Library/Application Support/Auleum/AuleumCapture.app` 并经 LaunchServices 拉起，系统权限列表统一显示为「幕帘」），实机验证授权录屏时不再弹「退出并重新打开」重启框，主程序全程免重启；核心防窥与录屏权限解耦（仅辅助功能即可开启 gamma 黑幕与物理输入拦截）。同步修复窗口/应用采集在助手主线程同步等待 `NSScreen` 的 30 秒死锁与多屏坐标系缩放错位、助手 `RunLoop.main` 与 MP4 异常停录收尾、按 Bundle ID 排除主程序与助手自身窗口、状态面板 1 Hz 主线程读取 2 MB 审计日志卡顿、设置页与浮窗无谓拉起助手、FD 二次关闭与并发录屏竞态、`InputGuard` 热路径锁与修饰键切换、`HealthWatchdog` 后台线程 `deinit` 泄漏；构建脚本合并为单次并行 `swift build -c release` 并精简助手图标。`./Scripts/test.sh` 为 **113 tests / 19 suites** 全通过。

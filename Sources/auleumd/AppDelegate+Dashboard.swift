@@ -117,17 +117,58 @@ extension AppDelegate {
             } else {
                 badgeState = .idle
             }
+            let countdownText = MenuBarCountdown.label(
+                veilOn: self.veilOn,
+                enabled: self.config.showMenuBarCountdown,
+                remainingSeconds: self.protectionRemainingSeconds()
+            )
+            if let countdownText {
+                tooltip += " · 剩余 \(countdownText)"
+            }
             let image = AuleumGlyph.image(state: badgeState)
             image.accessibilityDescription = tooltip
-            self.statusItem?.button?.image = image
-            self.statusItem?.button?.imagePosition = .imageOnly
-            self.statusItem?.button?.toolTip = tooltip
-            self.statusItem?.button?.setAccessibilityLabel(tooltip)
+            if let button = self.statusItem?.button {
+                button.image = image
+                if let countdownText {
+                    self.statusItem?.length = NSStatusItem.variableLength
+                    button.imagePosition = .imageLeft
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
+                        .baselineOffset: 0.5,
+                    ]
+                    button.attributedTitle = NSAttributedString(
+                        string: " \(countdownText)",
+                        attributes: attrs
+                    )
+                } else {
+                    button.title = ""
+                    button.imagePosition = .imageOnly
+                    self.statusItem?.length = NSStatusItem.squareLength
+                }
+                button.toolTip = tooltip
+                button.setAccessibilityLabel(tooltip)
+            }
         }
         if Thread.isMainThread {
             apply()
         } else {
             DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    func syncStatusCountdownTimer() {
+        let shouldTick = veilOn && config.showMenuBarCountdown && protectionDeadline != nil
+        if shouldTick {
+            guard statusCountdownTimer == nil else { return }
+            let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+                self?.updateStatusItem()
+            }
+            timer.tolerance = 5.0
+            RunLoop.main.add(timer, forMode: .common)
+            statusCountdownTimer = timer
+        } else {
+            statusCountdownTimer?.invalidate()
+            statusCountdownTimer = nil
         }
     }
 
@@ -206,6 +247,7 @@ extension AppDelegate {
             "deadline": ISO8601DateFormatter().string(from: deadline),
             "trigger": sessionTrigger.rawValue,
         ])
+        syncStatusCountdownTimer()
         updateStatusItem()
     }
 
@@ -217,6 +259,7 @@ extension AppDelegate {
         protectionPrompted = false
         sessionProtectionMinutes = 0
         audit.write("protection_cleared", ["reason": "dashboard_unlimited"])
+        syncStatusCountdownTimer()
         updateStatusItem()
     }
 

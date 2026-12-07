@@ -31,6 +31,7 @@ func usage() -> Never {
       auleumctl install-agent                 安装开机自启（LaunchAgent）
       auleumctl uninstall-agent               移除开机自启
       auleumctl agent-status                  查看自启状态
+      auleumctl completion <zsh|bash>         输出 Shell 自动补全脚本
 
     远端命令返回 JSON；失败时退出码 1。doctor 输出为纯文本。
     """)
@@ -153,6 +154,14 @@ case "agent-status":
     print("plist：\(status.installed ? "已安装" : "未安装")  \(LaunchAgent.plistURL.path)")
     print("launchd：\(status.loaded ? "已加载" : "未加载")")
     if let exe = status.executablePath { print("程序：\(exe)") }
+    exit(0)
+case "completion":
+    let parsed = parseArgs(args)
+    guard parsed.positionals.count == 1,
+          let shell = ShellCompletion.Shell(rawValue: parsed.positionals[0].lowercased()) else {
+        fail("completion 需要指定 shell：zsh 或 bash（例如：auleumctl completion zsh）")
+    }
+    print(ShellCompletion.script(for: shell))
     exit(0)
 default:
     break

@@ -54,6 +54,8 @@ public struct AuleumConfig: Codable, Equatable {
     public var remoteActivateOnInputOnly: Bool
     /// 不参与幕帘遮挡的显示器 UUID 列表（默认空 = 遮挡全部显示器）。
     public var excludedDisplayUUIDs: [String]
+    /// 定时保护期间是否在菜单栏图标旁显示剩余时长（如 42m）；不限时或待命时仅显示图标。
+    public var showMenuBarCountdown: Bool
 
     public init(holdToAuthSeconds: Double = 2.0,
                 doubleEscapeSeconds: Double = 0.7,
@@ -80,7 +82,8 @@ public struct AuleumConfig: Codable, Equatable {
                 remoteCompatibilityEnabled: Bool = true,
                 remoteAutoDetectEnabled: Bool = true,
                 remoteActivateOnInputOnly: Bool = true,
-                excludedDisplayUUIDs: [String] = []) {
+                excludedDisplayUUIDs: [String] = [],
+                showMenuBarCountdown: Bool = true) {
         self.holdToAuthSeconds = Self.clamp(holdToAuthSeconds, 1.0...5.0, fallback: 2.0)
         self.doubleEscapeSeconds = Self.clamp(doubleEscapeSeconds, 0.3...1.5, fallback: 0.7)
         self.safetyTimeoutSeconds = Self.clamp(safetyTimeoutSeconds, 0...86_400, fallback: 0)
@@ -120,6 +123,7 @@ public struct AuleumConfig: Codable, Equatable {
         self.remoteAutoDetectEnabled = remoteAutoDetectEnabled
         self.remoteActivateOnInputOnly = remoteActivateOnInputOnly
         self.excludedDisplayUUIDs = Self.sanitizeDisplayUUIDs(excludedDisplayUUIDs)
+        self.showMenuBarCountdown = showMenuBarCountdown
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -135,6 +139,7 @@ public struct AuleumConfig: Codable, Equatable {
         case automaticUpdateChecksEnabled, automaticUpdateInstallsEnabled
         case remoteCompatibilityEnabled, remoteAutoDetectEnabled
         case remoteActivateOnInputOnly, excludedDisplayUUIDs
+        case showMenuBarCountdown
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -287,6 +292,10 @@ public struct AuleumConfig: Codable, Equatable {
         excludedDisplayUUIDs = Self.sanitizeDisplayUUIDs(
             (try? c.decodeIfPresent([String].self, forKey: .excludedDisplayUUIDs)) ?? []
         )
+        showMenuBarCountdown = (try? c.decodeIfPresent(
+            Bool.self,
+            forKey: .showMenuBarCountdown
+        )) ?? true
     }
 
     private static func sanitizeDisplayUUIDs(_ raw: [String]) -> [String] {

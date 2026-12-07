@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var updates: UpdateController!
     var statusItem: NSStatusItem?
     var statusPopover: StatusPopoverController?
+    var statusCountdownTimer: Timer?
     var signalSource: DispatchSourceSignal?
     var intSignalSource: DispatchSourceSignal?
 

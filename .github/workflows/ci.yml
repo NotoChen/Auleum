@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS Apple Silicon)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Environment
+        run: |
+          uname -a
+          sw_vers
+          swift --version
+
+      - name: Run unit tests
+        run: ./Scripts/test.sh
+
+      - name: Build release app bundle
+        run: ./Scripts/make_app.sh
+
+      - name: Verify bundle signature and CLI smoke test
+        run: |
+          codesign --verify --deep --strict --verbose=2 build/Auleum.app
+          codesign --verify --deep --strict --verbose=2 build/Auleum.app/Contents/Helpers/AuleumCapture.app
+          build/Auleum.app/Contents/MacOS/auleumctl completion zsh | head -n 1 | grep -qx '#compdef auleumctl'
+          build/Auleum.app/Contents/MacOS/auleumctl completion bash | grep -q 'complete -F _auleumctl_complete auleumctl'

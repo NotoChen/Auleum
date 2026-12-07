@@ -2,64 +2,68 @@
 
 <br/>
 
-<img src="docs/assets/app-icon.png" width="108" alt="幕帘 Auleum 图标">
+<img src="docs/assets/app-icon.png" width="108" alt="Auleum App Icon">
 
-<h1>幕帘 · Auleum</h1>
+<h1>Auleum · 幕帘</h1>
 
-<p><strong>人眼见幕，Agent 见屏。</strong></p>
+<p><strong>Hidden from eyes, visible to agents.</strong></p>
 
-<p>面向 macOS 的纯输出层可见性开关 —— 用显示器 gamma 纯色挡住物理视线、拦截物理键鼠，同时让拥有录屏权限的 Agent 与远控继续看见真实桌面。</p>
+<p>A pure output-layer visibility curtain for macOS — blacks out physical displays via gamma LUT and intercepts local keyboard &amp; mouse input, while keeping your live desktop completely visible and controllable to authorized AI agents and remote tools.</p>
 
 <p>
   <a href="https://github.com/NotoChen/Auleum/releases"><img src="https://img.shields.io/github/v/release/NotoChen/Auleum?style=flat-square&amp;label=release&amp;color=b8894a" alt="Release"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-1c1c1e?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="macOS 14+">
+  <a href="https://github.com/NotoChen/Auleum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NotoChen/Auleum/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-1c1c1e?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="macOS 14+ Apple Silicon">
   <img src="https://img.shields.io/badge/Swift-5.9-1c1c1e?style=flat-square&amp;logo=swift&amp;logoColor=F05138" alt="Swift 5.9">
-  <a href="docs/verification.md"><img src="https://img.shields.io/badge/tests-118%20passing-2d7a4d?style=flat-square" alt="118 tests passing"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-444444?style=flat-square" alt="License: MIT"></a>
 </p>
 
 <p>
-  <a href="#工作方式">工作方式</a> &nbsp;·&nbsp;
-  <a href="#核心能力">核心能力</a> &nbsp;·&nbsp;
-  <a href="#快速安装">快速安装</a> &nbsp;·&nbsp;
-  <a href="#命令行-auleumctl">命令行</a> &nbsp;·&nbsp;
-  <a href="#已知边界">已知边界</a> &nbsp;·&nbsp;
-  <a href="https://github.com/NotoChen/Auleum/releases">下载安装包</a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <a href="#how-it-works">How It Works</a> &nbsp;·&nbsp;
+  <a href="#capabilities">Capabilities</a> &nbsp;·&nbsp;
+  <a href="#installation">Installation</a> &nbsp;·&nbsp;
+  <a href="#cli-auleumctl">CLI</a> &nbsp;·&nbsp;
+  <a href="#known-boundaries">Boundaries</a> &nbsp;·&nbsp;
+  <a href="https://github.com/NotoChen/Auleum/releases">Releases</a>
 </p>
 
 <br/>
 
-<img src="docs/assets/showcase.webp" width="960" alt="幕帘（Auleum）暗色与浅色状态面板预览">
+<img src="docs/assets/showcase.webp" width="960" alt="Auleum Dark and Light Menu Bar Panels">
 
 </div>
 
 <br/>
 
-## 为什么不是锁屏，也不是普通黑窗？
+## Why Not Screen Lock or a Fullscreen Overlay Window?
 
-离开工位、会议室投屏或访客经过时，如果你正让 AI Agent 在电脑上操作浏览器、IDE 或桌面应用，常见方案各有硬伤：
+When you step away from your desk, connect to a meeting room display, or have visitors walk past while an AI agent is actively driving browsers, IDEs, or native apps, existing approaches break down:
 
-| 维度 | 幕帘（Auleum） | macOS 系统锁屏 | 传统全屏覆盖窗 |
+| Capability | Auleum | macOS Screen Lock | Fullscreen Overlay Window |
 |---|:---:|:---:|:---:|
-| 人眼看不到屏幕内容 | 是（输出层 gamma 纯色） | 是 | 是 |
-| Agent 通过 ScreenCaptureKit 实时截屏/录屏 | **真实桌面** | 失效（切入 loginwindow） | 截到黑窗或受限 |
-| Chromium / WebKit 保持正常渲染不休眠 | **正常合成**（无遮挡窗口） | 暂停 | 触发窗口遮挡判定而暂停 |
-| 拦截本机物理键鼠，放行 Agent 合成输入 | **按来源精准分流** | 全部阻断 | 通常无来源分流 |
-| Touch ID 撤幕与远控按需兼容 | **原生支持** | 仅系统解锁 | 视实现而定 |
+| Hides screen from physical eyes | Yes (output-layer gamma) | Yes | Yes |
+| Agent sees real desktop via ScreenCaptureKit | **Real desktop** | Broken (`loginwindow`) | Captures black window / blocked |
+| Chromium / WebKit keeps rendering without throttling | **Uninterrupted** (no occluding window) | Paused | Throttled by window occlusion |
+| Blocks physical keyboard/mouse, passes synthetic input | **Source-aware routing** | Blocks everything | Rarely separated |
+| Touch ID unlock & on-demand remote control support | **Native** | System unlock only | Varies |
 
 > [!IMPORTANT]
-> 幕帘不是系统锁屏。会话保持解锁状态，第三方采集才能继续工作；它的定位是「物理视线与物理键鼠的可见性边界」。
+> Auleum is **not** a replacement for macOS Screen Lock. The user session stays unlocked so authorized capture pipelines can continue working; Auleum establishes a physical visibility and physical input boundary.
 
 ---
 
-## 工作方式
+## How It Works
 
 ```mermaid
 flowchart LR
-    FB["Framebuffer<br/>真实桌面持续合成"]
-    FB -->|"ScreenCaptureKit（独立按需助手）"| AG["Agent / 远控<br/>获取真实画面与窗口"]
-    FB -->|"显示输出层 gamma LUT"| VEIL["纯色幕帘<br/>无覆盖窗口 · 不触发遮挡"]
-    VEIL -->|"物理显示输出"| EYE["人眼仅见纯色"]
+    FB["Framebuffer<br/>Live Desktop Compositing"]
+    FB -->|"ScreenCaptureKit (On-Demand Helper)"| AG["AI Agent / Remote Control<br/>Receives Real Pixels & Windows"]
+    FB -->|"Display Output Gamma LUT"| VEIL["Pure Color Curtain<br/>Zero Overlay Windows · Zero Occlusion"]
+    VEIL -->|"Physical Display Output"| EYE["Eyes See Solid Color Only"]
 
     style FB fill:#1c1c1e,stroke:#b8894a,stroke-width:1.5px,color:#f5f2eb
     style VEIL fill:#1c1c1e,stroke:#b8894a,stroke-width:1.5px,color:#f5f2eb
@@ -67,52 +71,52 @@ flowchart LR
     style EYE fill:#141518,stroke:#4a4d55,stroke-width:1px,color:#e5e2dc
 ```
 
-幕帘只修改显示输出阶段的 gamma 查找表，不创建任何常驻覆盖窗口：系统像素照常合成，Chromium / WebKit 不被标记为遮挡，Agent 的整屏、区域、单窗口截图与录屏拿到的始终是真实桌面；人眼看到的则是均匀纯色。
+Auleum modifies only the display output gamma lookup table and never places an opaque overlay window on top of your apps. WindowServer continues compositing normally, Chromium and WebKit never enter occluded-pause state, and ScreenCaptureKit snapshots or recordings always receive the live desktop—while anyone looking at the monitor sees only a uniform solid color.
 
 ---
 
-## 核心能力
+## Capabilities
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-**纯输出层 gamma 幕帘与分屏选择**  
-不建覆盖窗，支持任意 `#RRGGBB` 纯色；多显示器下可按持久 UUID 在设置中排除指定屏幕，或用 CLI `--display-id` 单次指定。
+**Output-Layer Gamma Curtain & Per-Display Selection**  
+Zero overlay windows, custom `#RRGGBB` solid colors, persistent UUID display exclusion in Settings, and single-display targeting via `--display-id`.
 
 </td>
 <td width="50%" valign="top">
 
-**高优先级事件 tap 精准输入分流**  
-主事件与手势 tap 运行在独立高优先级 `CFRunLoop` 线程：本机物理键鼠、媒体键与触控板手势全部拦截，Agent 合成事件透明送达。
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-**按需激活的远程控制兼容**  
-支持 UU 远程、向日葵、AnyDesk、RustDesk、ToDesk、TeamViewer、Parsec、屏幕共享等。后台驻留时保持待命（`auto-standby`），收到首帧远控输入即激活，5 分钟无远控输入自动回落。
-
-</td>
-<td width="50%" valign="top">
-
-**Touch ID 默认出口与多重兜底**  
-认证时在 990/991 层先建认证黑窗与内嵌 Touch ID 卡片再恢复 gamma，不闪桌面；可选开启系统密码兜底，并保留本地终端 `auleumctl panic` 应急出口。
+**High-Priority Event Tap Input Routing**  
+Primary and gesture taps run on a dedicated high-priority `CFRunLoop` thread: physical keyboard, mouse, media keys, and trackpad gestures are blocked while synthetic agent events pass straight through.
 
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 
-**免重启录屏授权与窗口级采集**  
-ScreenCaptureKit 采集与录屏拆至独立按需助手，**两项权限授权均无需重启主程序**。支持整屏、区域、多屏并发以及 `--window` / `--app` 窗口级截图与 H.264 MP4 分片录屏。
+**On-Demand Remote Control Compatibility**  
+Detects UU Remote, Sunlogin, AnyDesk, RustDesk, ToDesk, TeamViewer, Parsec, macOS Screen Sharing, and more. Stays in standby (`auto-standby`) when idle in background, activates on the first real remote input frame, and falls back after 5 minutes of inactivity.
 
 </td>
 <td width="50%" valign="top">
 
-**场景预设、自动化与原生更新**  
-内置离开 / 会议 / 访客 / 专注 4 个场景与单 tap 全局快捷键；支持真实 HID 空闲自动起幕、分星期定时保护与带 SHA-256 校验的原生自动更新。
+**Touch ID Unlock Without Desktop Flash**  
+Raises a black auth shield and an embedded Touch ID card at window level 990/991 before restoring gamma, preventing any desktop flash. Optional system password fallback plus emergency local terminal escape (`auleumctl panic`).
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Zero-Restart Permissions & Window-Level Capture**  
+ScreenCaptureKit capture and H.264 MP4 recording run in an isolated on-demand helper—**neither Accessibility nor Screen Recording requires restarting Auleum**. Supports full screen, multi-display, region, `--window`, and `--app` capture.
+
+</td>
+<td width="50%" valign="top">
+
+**Scenes, Menu Bar Countdown & Native Updates**  
+Four customizable scenes (Away / Meeting / Guest / Focus) with global hotkeys, optional compact menu bar countdown (`42m`) during timed sessions, HID idle auto-curtain, weekly schedules, and SHA-256 verified auto-updates.
 
 </td>
 </tr>
@@ -120,93 +124,102 @@ ScreenCaptureKit 采集与录屏拆至独立按需助手，**两项权限授权�
 
 ---
 
-## 快速安装
+## Installation
 
-### 环境要求
+### Requirements
 
-| 项目 | 说明 |
+| Requirement | Details |
 |---|---|
-| 系统 | macOS 14 或更高版本（Apple Silicon / Intel） |
-| 认证硬件 | 带 Touch ID 的 Mac 或键盘（无 Touch ID 可在设置中开启系统密码兜底） |
-| 运行方式 | 纯本地菜单栏应用，零账号、零云服务、零后台遥测 |
+| Platform | **macOS 14+ on Apple Silicon** (`arm64`) |
+| Unlock Hardware | Mac or keyboard with Touch ID (or enable system password fallback in Settings) |
+| Runtime Footprint | 100% local menu bar app — no accounts, no cloud, no telemetry |
 
-### 下载或从源码构建
+### Homebrew (Recommended)
 
-- **直接安装**：从 [GitHub Releases](https://github.com/NotoChen/Auleum/releases) 下载最新 `Auleum-<version>.dmg`（内含 `Auleum.app`，系统中文显示名为 **幕帘**）。
-- **源码构建**（仅需 Command Line Tools，无需完整 Xcode）：
+Installs `Auleum.app`, exposes `auleumctl` in your `PATH`, and skips macOS Gatekeeper quarantine prompts for ad-hoc signed builds:
 
 ```bash
-./Scripts/make_app.sh              # 生成 build/Auleum.app（单次并行编译）
-INSTALL=1 ./Scripts/make_app.sh    # 原子替换安装到 /Applications/Auleum.app
+brew install --cask --no-quarantine notochen/tap/auleum
 ```
 
-### 首次打开（macOS 15+ Gatekeeper）
+### Direct Download or Build from Source
 
-当前开源分发使用 ad-hoc 签名，没有付费 Apple Developer ID 公证。若首次打开被拦截，二选一：
+- **DMG**: Download the latest `Auleum-<version>.dmg` from [GitHub Releases](https://github.com/NotoChen/Auleum/releases) (localized as **幕帘** on Chinese macOS).
+- **From Source** (only Xcode Command Line Tools required):
 
-1. 放入 `/Applications` 后在终端清除隔离标记（推荐）：
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Auleum.app
-   ```
-2. 尝试双击打开一次后，前往「系统设置 → 隐私与安全性」底部点击「仍要打开」。
+```bash
+./Scripts/make_app.sh              # Build build/Auleum.app (single-pass release build)
+INSTALL=1 ./Scripts/make_app.sh    # Atomically install to /Applications/Auleum.app
+```
 
-### 权限授权（均免重启）
+### First Launch (macOS 15+ Gatekeeper)
 
-首次启动后跟随拖拽浮窗在「系统设置 → 隐私与安全性」授权两项权限：
+Open-source releases use ad-hoc signing (no paid Apple Developer ID notarization). If installed manually without Homebrew `--no-quarantine`, clear the quarantine attribute once:
 
-| 权限项 | 用途 | 是否需要重启 |
+```bash
+xattr -dr com.apple.quarantine /Applications/Auleum.app
+```
+
+Alternatively, attempt to open the app once and click **Open Anyway** at the bottom of **System Settings → Privacy & Security**.
+
+### Permissions (Zero Restart)
+
+Follow the floating drag-and-drop permission guide on first launch:
+
+| Permission | Purpose | Restart Needed? |
 |---|---|:---:|
-| **设备控制和数据访问**（旧版为「辅助功能」） | 开启幕帘防窥、物理键鼠与快捷键拦截（仅此项即可开启核心防窥） | **无需重启** |
-| **录屏与系统录音** | 供 `auleumctl` 截图、录屏与窗口枚举使用（由独立按需助手执行） | **无需重启** |
+| **Accessibility** *(Device Control & Data Access)* | Enables gamma curtain, physical keyboard/mouse blocking, and hotkeys (sufficient for core blackout) | **No** |
+| **Screen & System Audio Recording** | Used by the isolated on-demand helper for `auleumctl` screenshots, recordings, and window listing | **No** |
 
 > [!NOTE]
-> 由于 ad-hoc 签名的代码身份绑定二进制哈希，覆盖重装新构建后需要在权限列表移除旧项并重新拖入勾选（全程依然免重启）。
+> Because ad-hoc signing binds TCC identity to the binary hash, overwriting `Auleum.app` with a new build requires removing and re-adding the entries in System Settings (still with zero restart).
 
 ---
 
-## 命令行（`auleumctl`）
+## CLI (`auleumctl`)
 
-CLI 随应用打包在 `/Applications/Auleum.app/Contents/MacOS/auleumctl`，无需单独授任何系统权限：
+Homebrew links `auleumctl` automatically. If installed via DMG or source, click **Install CLI** in **Settings → General** to link it into `/opt/homebrew/bin/auleumctl` (or `/usr/local/bin/auleumctl`). No extra permissions are needed for the CLI itself.
 
 ```bash
-# 幕帘与场景
-auleumctl on                                       # 立即开启幕帘
-auleumctl protect --minutes 60                     # 开启并设置 60 分钟保护
-auleumctl on --display-id 2                        # 仅遮挡指定显示器
-auleumctl scene away                               # 使用场景预设（away / meeting / guest / focus）
-auleumctl off                                      # 发起验证并撤幕
+# Curtain & scenes
+auleumctl on                                       # Raise the curtain immediately
+auleumctl protect --minutes 60                     # Raise with a 60-minute timed session
+auleumctl on --display-id 2                        # Black out a specific display only
+auleumctl scene away                               # Activate preset (away / meeting / guest / focus)
+auleumctl off                                      # Request Touch ID / password unlock
 
-# 窗口 / 应用 / 桌面采集（幕帘开启时依然获取真实画面）
-auleumctl windows                                  # 列出可单独采集的可见应用窗口 ID
-auleumctl capture --out /tmp/shot.png              # 截取主屏（支持 --all / --display-id / --region / --cursor）
-auleumctl capture --window 1234 --out /tmp/win.png # 按窗口 ID 单独截图
-auleumctl capture --app Safari --out /tmp/app.png  # 按应用名或 Bundle ID 截图
+# Screen, window & app capture (always sees the real desktop)
+auleumctl windows                                  # List capturable application window IDs (JSON)
+auleumctl capture --out /tmp/shot.png              # Capture primary display (--all / --display-id / --region / --cursor)
+auleumctl capture --window 1234 --out /tmp/win.png # Capture a single window by CGWindowID
+auleumctl capture --app Safari --out /tmp/app.png  # Capture by application name or bundle ID
 auleumctl record start --window 1234 --out /tmp/v.mp4
-auleumctl record stop                              # 停止并收尾 H.264 MP4
+auleumctl record stop                              # Finalize H.264 MP4 recording
 
-# 远程兼容、状态与自检
-auleumctl remote on | off | auto | status          # 控制远程兼容模式
-auleumctl status                                   # JSON 状态（含实时调用方与累计保护统计）
-auleumctl doctor                                   # 全链路自检（权限 / gamma / tap / 审计链 / 自启）
-auleumctl audit --verify                           # 校验防篡改哈希链
+# Remote compatibility, diagnostics & shell completion
+auleumctl remote on | off | auto | status          # Control remote compatibility mode
+auleumctl status                                   # JSON status (active callers & cumulative stats)
+auleumctl doctor                                   # Full diagnostics (TCC / gamma / tap / audit / launchd)
+auleumctl audit --verify                           # Verify tamper-evident SHA-256 hash chain
+eval "$(auleumctl completion zsh)"                 # Enable zsh tab completion (or bash)
 ```
 
 ---
 
-## 更多用法与参考
+## Reference & Extras
 
 <details>
-<summary><strong>快捷操作、撤幕手势与菜单栏状态指示</strong></summary>
+<summary><strong>Shortcuts, Unlock Gestures & Menu Bar Indicators</strong></summary>
 
-- **起幕 / 撤幕快捷键**：默认 `⌃⌥⌘C`；4 个场景默认 `⌃⌥⌘1`–`⌃⌥⌘4`（可在「设置 → 场景」自定义）。
-- **物理双击 `Esc`**：默认 0.7 秒内双击直接唤起 Touch ID 卡片；按住 `Esc` 达 2 秒同样触发验证。
-- **取消认证**：Touch ID 卡片显示期间再次按本机物理 `Esc` 取消并回到幕帘（远控 `Esc` 不会误取消本机认证）。
-- **菜单栏徽点**：常规待命为纯色模板图标；幕帘开启（琥珀色）、后台录制中（红色）或保护降级（橙色）时右下角显示轻量状态点。
+- **Toggle Curtain**: Default `⌃⌥⌘C`; preset scenes default to `⌃⌥⌘1`–`⌃⌥⌘4` (customizable in **Settings → Scenes**).
+- **Physical Double-Tap `Esc`**: Double-tap `Esc` within 0.7s (or hold `Esc` for 2s) to summon the Touch ID card.
+- **Cancel Auth**: Press physical `Esc` again while the Touch ID card is visible to return to the curtain (remote `Esc` will not cancel local auth).
+- **Menu Bar Indicators**: Clean template icon while idle; subtle corner status dot when active (amber), recording (red), or degraded (orange); optional compact countdown (`42m`) during timed sessions.
 
 </details>
 
 <details>
-<summary><strong>URL Scheme（供 Raycast / Shortcuts / Alfred 调用）</strong></summary>
+<summary><strong>URL Scheme (Raycast / Shortcuts / Alfred)</strong></summary>
 
 ```bash
 open "auleum://on"
@@ -219,68 +232,69 @@ open "auleum://settings"
 </details>
 
 <details>
-<summary><strong>应急自救（卡住了怎么办）</strong></summary>
+<summary><strong>Emergency Escape (If Anything Ever Gets Stuck)</strong></summary>
 
-如果 Touch ID 异常、外接屏失联或需要跳过验证立即恢复画面，在任意本机终端执行：
+If Touch ID is unavailable, an external monitor disconnects, or you need to restore displays immediately without authentication, run from any local terminal:
 
 ```bash
-/Applications/Auleum.app/Contents/MacOS/auleumctl panic
+auleumctl panic
+# or: /Applications/Auleum.app/Contents/MacOS/auleumctl panic
 ```
 
-或直接结束进程（`pkill -x auleumd`）——进程退出时 macOS 内核会自动归还 gamma 色表并销毁事件 tap。此外主线程若连续 8 秒无心跳，后台看门狗也会自动退出进程以恢复桌面与输入。
+Or terminate the daemon (`pkill -x auleumd`)—macOS automatically restores gamma tables and tears down event taps on process exit. A background `HealthWatchdog` also auto-exits if the main thread stalls for 8 consecutive seconds.
 
 </details>
 
 <details>
-<summary><strong>常用配置字段速查</strong></summary>
+<summary><strong>Common Configuration Fields</strong></summary>
 
-配置文件路径：`~/Library/Application Support/Auleum/config.json`（`0600` 权限写入，支持手工编辑后重开设置或重启生效）。
+Stored at `~/Library/Application Support/Auleum/config.json` (`0600` permissions).
 
-| 字段 | 默认值 | 说明 |
+| Field | Default | Description |
 |---|:---:|---|
-| `veilColor` | `"#000000"` | 输出层 gamma 纯色（`#RRGGBB`） |
-| `holdToAuthSeconds` | `2` | 长按 `Esc` 触发验证时长（1–5 秒） |
-| `doubleEscapeSeconds` | `0.7` | 双击 `Esc` 窗口（0.3–1.5 秒） |
-| `allowPasswordFallback` | `false` | Touch ID 不可用/失败时允许系统密码面板兜底 |
-| `remoteCompatibilityEnabled` | `true` | 开启远程控制兼容 |
-| `remoteActivateOnInputOnly` | `true` | 仅收到远控输入时激活，5 分钟无输入回落待命 |
-| `excludedDisplayUUIDs` | `[]` | 按持久 UUID 排除不参与遮挡的显示器 |
-| `defaultProtectionMinutes` | `0` | 默认保护时长（0 表示不限时） |
+| `veilColor` | `"#000000"` | Output-layer solid gamma color (`#RRGGBB`) |
+| `holdToAuthSeconds` | `2` | Hold `Esc` duration to trigger unlock (1–5s) |
+| `doubleEscapeSeconds` | `0.7` | Double-tap `Esc` window (0.3–1.5s) |
+| `allowPasswordFallback` | `false` | Fall back to system password sheet when Touch ID fails/unavailable |
+| `showMenuBarCountdown` | `true` | Show compact remaining timer (`42m`) beside menu bar icon during timed sessions |
+| `remoteCompatibilityEnabled` | `true` | Enable remote control compatibility |
+| `remoteActivateOnInputOnly` | `true` | Activate only on real remote input; fall back after 5 minutes idle |
+| `excludedDisplayUUIDs` | `[]` | Persistent UUIDs of displays excluded from blackout |
+| `defaultProtectionMinutes` | `0` | Default timed protection duration (`0` = unlimited) |
 
-完整字段、场景模板与自动化配置见 [docs/configuration.md](docs/configuration.md)。
+See [docs/configuration.md](docs/configuration.md) for the complete schema (Chinese).
 
 </details>
 
 <details>
-<summary><strong>同类项目对比</strong></summary>
+<summary><strong>Related Projects</strong></summary>
 
-- [Lockpaw](https://github.com/sorkila/lockpaw)：覆盖层、Agent hook、Touch ID/密码 fallback 与分发更完整，但锁屏属于可被采集到的覆盖窗口。
-- [acamarata/curtain](https://github.com/acamarata/curtain)：面向 Screen Sharing 的物理/远程输入分流，不解决本机 Agent 的 framebuffer 采集透明性。
+- [Lockpaw](https://github.com/sorkila/lockpaw): Richer overlay UI, agent hooks, and distribution, but uses a capturable overlay window rather than an output-layer gamma curtain.
+- [acamarata/curtain](https://github.com/acamarata/curtain): Focused on Screen Sharing physical/remote input separation rather than local AI agent framebuffer capture transparency.
 
 </details>
 
 ---
 
-## 已知边界
+## Known Boundaries
 
-我们更看重把边界说透，而不是夸大安全承诺：
+We prefer being explicit about boundaries rather than overpromising security:
 
-- **不是软件级安全沙箱**：只区分操作系统用户，不隔离同用户下的其他进程；同用户可调用 `panic` 或结束进程。
-- **不防硬件级截获**：gamma 作用于显示输出层而非 framebuffer，本机有权限程序、远程屏幕共享与 HDMI 采集卡仍可看到真实画面——这正是 Agent 透明采集的前提。
-- **不支持图案或文字遮罩**：gamma LUT 没有空间坐标，幕帘只能是纯色，避免任何覆盖窗口破坏下层应用合成。
-- **系统锁屏会暂停遮挡**：切到系统锁屏/登录界面时会自动恢复 gamma 以便输入密码，解锁后立即重新涂黑。
-- **失败严格保持幕帘**：事件 tap 失效或权限被撤销时不会自动撤幕，而是保持遮挡、标为降级并持续重试；应急出口始终为 `auleumctl panic`。
+- **Not a software sandbox**: Auleum isolates by macOS user account, not between processes under the same user; same-user processes can call `panic` or terminate `auleumd`.
+- **Does not block hardware capture**: Gamma applies after framebuffer compositing, so authorized screen capture apps, remote sharing, and HDMI capture cards still see the real desktop—that is the exact design property enabling transparent agent vision.
+- **Solid color only**: Gamma LUTs carry no spatial coordinates, so text or image overlays are intentionally unsupported to preserve unoccluded window compositing.
+- **Pauses during macOS Screen Lock**: Switching to the system lock/login screen temporarily restores gamma for password entry and re-applies blackout automatically upon unlock.
+- **Fail-closed on protection errors**: If an event tap is invalidated or permissions are revoked mid-session, Auleum keeps the curtain active, marks protection degraded, and retries continuously; `auleumctl panic` remains the explicit escape hatch.
 
-深入架构说明、完整配置与实机验证记录见：
-[架构与可靠性](docs/architecture.md) &nbsp;·&nbsp; [配置参考](docs/configuration.md) &nbsp;·&nbsp; [验证记录](docs/verification.md) &nbsp;·&nbsp; [更新日志](CHANGELOG.md)
+Further documentation (Chinese): [Architecture](docs/architecture.md) &nbsp;·&nbsp; [Configuration](docs/configuration.md) &nbsp;·&nbsp; [Verification Log](docs/verification.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
 ---
 
-## 开发与测试
+## Development & Testing
 
 ```bash
-./Scripts/test.sh              # 运行全套单元测试（118 tests / 19 suites）
-./Scripts/package_release.sh   # 校验签名与 plist，输出 dist/ 下的 zip、DMG 与 SHA256SUMS
+./Scripts/test.sh              # Run full Swift Testing suite (124 tests / 20 suites)
+./Scripts/package_release.sh   # Verify bundle & build dist/ zip, DMG, and SHA256SUMS
 ```
 
-项目采用 MIT 协议开源，详见 [LICENSE](LICENSE)。
+Licensed under the [MIT License](LICENSE).

@@ -42,6 +42,7 @@ extension SettingsWindowController {
 
         for control in [
             hideCursorSwitch,
+            showMenuBarCountdownSwitch,
             passwordFallbackSwitch,
             remoteCompatibilitySwitch,
             remoteAutoSwitch,
@@ -82,6 +83,11 @@ extension SettingsWindowController {
                 title: "隐藏鼠标指针",
                 detail: "幕帘期间隐藏指针；远程兼容时强制显示。",
                 control: hideCursorSwitch
+            ),
+            AuleumSettingRow(
+                title: "菜单栏显示倒计时",
+                detail: "定时保护期间在菜单栏图标旁显示剩余时长（如 42m）；不限时或待命时保持纯图标。",
+                control: showMenuBarCountdownSwitch
             ),
             AuleumSettingRow(
                 title: "密码验证兜底",
@@ -141,6 +147,28 @@ extension SettingsWindowController {
         pin(displaysCardContent, to: displaysCard.contentView)
         rebuildDisplaySwitches()
 
+        cliActionButton.target = self
+        cliActionButton.action = #selector(toggleCLIInstallation)
+        cliStatusLabel.font = NSFont.systemFont(ofSize: 10.5)
+        cliStatusLabel.textColor = AuleumTheme.secondaryInk
+        cliStatusLabel.maximumNumberOfLines = 2
+        let cliTitle = AuleumTheme.label(
+            "命令行工具（auleumctl）",
+            size: 12,
+            weight: .semibold
+        )
+        let cliTextStack = AuleumTheme.stack([cliTitle, cliStatusLabel], spacing: 3)
+        let cliRow = AuleumTheme.stack(
+            [cliTextStack, cliActionButton],
+            orientation: .horizontal,
+            spacing: 14,
+            alignment: .centerY
+        )
+        let cliCard = AuleumCardView(padding: NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18))
+        cliCard.contentView.addSubview(cliRow)
+        pin(cliRow, to: cliCard.contentView)
+        refreshCLIStatus()
+
         let touchIcon = AuleumIconTile(
             symbol: "touchid",
             color: AuleumTheme.accent,
@@ -167,7 +195,58 @@ extension SettingsWindowController {
         noteCard.contentView.addSubview(noteRow)
         pin(noteRow, to: noteCard.contentView)
 
-        return page(views: [mainCard, displaysCard, noteCard], spacing: AuleumTheme.sectionSpacing)
+        return page(views: [mainCard, displaysCard, cliCard, noteCard], spacing: AuleumTheme.sectionSpacing)
+    }
+
+    func refreshCLIStatus() {
+        let status = CLIInstaller.status()
+        if let installed = status.installedPath {
+            cliStatusLabel.stringValue = "已链接到 \(installed)，可在任意终端直接运行 auleumctl。"
+            cliStatusLabel.textColor = AuleumTheme.success
+            cliActionButton.setTitle("移除链接")
+            cliActionButton.isEnabled = true
+        } else if let conflict = status.conflictPath {
+            cliStatusLabel.stringValue = "\(conflict) 已被其他文件占用，请手动检查后再安装。"
+            cliStatusLabel.textColor = AuleumTheme.warning
+            cliActionButton.setTitle("重新检查")
+            cliActionButton.isEnabled = true
+        } else if status.bundledPath == nil {
+            cliStatusLabel.stringValue = "当前调试运行未打包 auleumctl；从 Auleum.app 启动后可一键链接到 PATH。"
+            cliStatusLabel.textColor = AuleumTheme.secondaryInk
+            cliActionButton.setTitle("安装 CLI")
+            cliActionButton.isEnabled = false
+        } else {
+            cliStatusLabel.stringValue = "点击链接到 \(status.preferredTargetPath)，无需输入完整路径即可调用。"
+            cliStatusLabel.textColor = AuleumTheme.secondaryInk
+            cliActionButton.setTitle("安装 CLI")
+            cliActionButton.isEnabled = true
+        }
+    }
+
+    @objc func toggleCLIInstallation() {
+        let current = CLIInstaller.status()
+        if current.isInstalled {
+            switch CLIInstaller.uninstall() {
+            case .success(let removed):
+                onAudit?("cli_uninstalled", ["path": removed])
+            case .failure(let error):
+                presentAlert(title: "移除 CLI 链接失败", message: error.localizedDescription)
+            }
+        } else if current.conflictPath != nil {
+            // Re-check status only
+        } else {
+            switch CLIInstaller.install() {
+            case .success(let target):
+                onAudit?("cli_installed", ["path": target])
+            case .failure(let error):
+                if case .permissionDenied(let msg) = error, msg.contains("取消") {
+                    // User cancelled admin prompt; stay quiet.
+                } else {
+                    presentAlert(title: "安装 CLI 失败", message: error.localizedDescription)
+                }
+            }
+        }
+        refreshCLIStatus()
     }
 
     @objc func colorChanged() {

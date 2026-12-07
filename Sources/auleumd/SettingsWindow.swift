@@ -61,7 +61,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     )
     let colorWell = NSColorWell()
     let hideCursorSwitch = NSSwitch()
+    let showMenuBarCountdownSwitch = NSSwitch()
     let passwordFallbackSwitch = NSSwitch()
+    let cliStatusLabel = NSTextField(wrappingLabelWithString: "")
+    let cliActionButton = AuleumButton(
+        title: "安装 CLI",
+        symbol: "terminal",
+        style: .secondary,
+        target: nil,
+        action: nil
+    )
     let remoteCompatibilitySwitch = NSSwitch()
     let remoteAutoSwitch = NSSwitch()
     let remoteActivateOnInputOnlySwitch = NSSwitch()

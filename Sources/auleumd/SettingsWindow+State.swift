@@ -7,6 +7,7 @@ extension SettingsWindowController {
         holdField.value = config.holdToAuthSeconds
         colorWell.color = nsColor(from: config.veilColor)
         hideCursorSwitch.state = config.hideCursorDuringVeil ? .on : .off
+        showMenuBarCountdownSwitch.state = config.showMenuBarCountdown ? .on : .off
         passwordFallbackSwitch.state = config.allowPasswordFallback ? .on : .off
         remoteCompatibilitySwitch.state = config.remoteCompatibilityEnabled
             ? .on
@@ -15,6 +16,7 @@ extension SettingsWindowController {
         remoteActivateOnInputOnlySwitch.state = config.remoteActivateOnInputOnly ? .on : .off
         excludedDisplayUUIDs = Set(config.excludedDisplayUUIDs)
         rebuildDisplaySwitches()
+        refreshCLIStatus()
         updateRemoteControls()
         launchAtLoginInitial = LaunchAgent.isInstalled
         launchAtLoginSwitch.state = launchAtLoginInitial ? .on : .off
@@ -207,6 +209,7 @@ extension SettingsWindowController {
         updated.holdToAuthSeconds = min(5, max(1, holdField.value))
         updated.veilColor = veilColorHex
         updated.hideCursorDuringVeil = hideCursorSwitch.state == .on
+        updated.showMenuBarCountdown = showMenuBarCountdownSwitch.state == .on
         updated.allowPasswordFallback = passwordFallbackSwitch.state == .on
         updated.remoteCompatibilityEnabled =
             remoteCompatibilitySwitch.state == .on

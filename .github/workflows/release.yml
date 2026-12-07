@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package & Publish Release (Apple Silicon)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify version parity with tag
+        run: |
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          HELPER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/CaptureHelper/Info.plist)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [ "$VERSION" != "$HELPER_VERSION" ]; then
+            echo "Version mismatch: main=${VERSION}, helper=${HELPER_VERSION}" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/v}"
+            if [ "$TAG_VER" != "$VERSION" ]; then
+              echo "Tag v${TAG_VER} does not match Info.plist version ${VERSION}" >&2
+              exit 1
+            fi
+          fi
+        id: meta
+
+      - name: Package release artifacts
+        run: ./Scripts/package_release.sh
+
+      - name: Upload GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Auleum ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          files: |
+            dist/Auleum-${{ steps.meta.outputs.version }}.dmg
+            dist/Auleum-${{ steps.meta.outputs.version }}.dmg.sha256
+            dist/Auleum-${{ steps.meta.outputs.version }}.zip
+            dist/Auleum-${{ steps.meta.outputs.version }}.zip.sha256
+            dist/Auleum-${{ steps.meta.outputs.version }}.SHA256SUMS

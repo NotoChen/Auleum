@@ -111,6 +111,8 @@ extension AppDelegate {
                 if updateCheckChanged {
                     self.updates.refreshSchedule()
                 }
+                self.syncStatusCountdownTimer()
+                self.updateStatusItem()
             }
             settingsWindow = controller
         } else if shouldReloadDisk {

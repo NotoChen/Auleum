@@ -37,7 +37,8 @@
   "remoteCompatibilityEnabled": true,
   "remoteAutoDetectEnabled": true,
   "remoteActivateOnInputOnly": true,
-  "excludedDisplayUUIDs": []
+  "excludedDisplayUUIDs": [],
+  "showMenuBarCountdown": true
 }
 ```
 
@@ -54,6 +55,7 @@
 | `defaultProtectionMinutes` | 0–1440 分钟 | 普通起幕的默认倒计时；`0` 表示不限时。到点只发起验证，不自动撤幕。 |
 | `clamshellModeEnabled` | 布尔 | 请求屏幕/系统防休眠断言。真实合盖是否继续运行仍由 macOS 电源策略决定。 |
 | `excludedDisplayUUIDs` | 字符串数组 | 按显示器持久 UUID 排除不参与遮挡的屏幕（支持在「设置 → 通用」勾选）；全部排除时自动兜底遮挡全部屏幕。 |
+| `showMenuBarCountdown` | 布尔 | 定时保护期间在菜单栏图标旁显示剩余时长（如 `42m`、`1h15m`、`<1m`）；待命或不限时始终仅显示图标。默认 `true`。 |
 
 gamma 幕帘不支持图片或文字：gamma 表没有空间信息，任何可见内容都会进入 framebuffer，破坏 Agent 采集透明性。
 
