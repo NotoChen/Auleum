@@ -1,6 +1,6 @@
 cask "auleum" do
   version "0.1.3"
-  sha256 :no_check # Updated automatically upon v0.1.3 release build
+  sha256 "3929ad630cf6215ace1206e240060febea54862befbe9c14a2b9ce0ca067144c"
 
   url "https://github.com/NotoChen/Auleum/releases/download/v#{version}/Auleum-#{version}.dmg"
   name "Auleum"
