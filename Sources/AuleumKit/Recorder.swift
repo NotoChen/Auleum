@@ -378,11 +378,16 @@ public final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
 
-        // writer 一旦 failed，后面所有 append 都会被静默丢弃；这里主动停流并上报，
-        // 避免界面显示"正在录制"但实际一个字节都没有写。
+        // writer 一旦 failed，后面所有 append 都会被静默丢弃；
+        // 启动阶段（.starting）只记录 startupFailure 交由 start() 统一回滚，不触发 onUnexpectedStop 抢退。
         if writer.status == .failed {
             let message = "写入器失败：\(writer.error.map { "\($0)" } ?? "unknown")"
             lastFailure = message
+            if state == .starting {
+                startupFailure = message
+                stateLock.unlock()
+                return
+            }
             let activeStream = self.stream
             clearSessionLocked()
             stateLock.unlock()

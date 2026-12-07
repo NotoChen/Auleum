@@ -8,6 +8,8 @@ Auleum 的采集透明性和失败保护来自实测，不是推断。旧版本�
 
 ## 当前源码
 
+2026-12-07（0.1.2 反向审查回归修复与并发深度加固）：修复 0.1.1 引入的两处递归 `NSLock` 死锁（`InputGuard` 物理按 `Esc`、`CaptureHelperClient.stopRecording()`），补全 `InputGuard` 快捷键起幕修饰键防黏连与 `TapThread` 同步退出、`CaptureHelperClient` IO 引用计数 FD 与 `.starting` 中止、`Shield.restoreLevel()` / 硬件镜像屏刷新 / `rebuildIfNeeded()` 分屏保留、`ControlServer` `panic` 抗拥塞与 `HealthWatchdog` 心跳竞态；同时补齐 `doctor` 主线程同步防闪屏、自动化空闲停表、`UpdateStateMachine` 手动已是最新自动收起与菜单栏徽点缓存。`./Scripts/test.sh` 为 **118 tests / 19 suites** 全通过（含真实 socketpair 录屏起停/中止与 24 并发慢命令下 `panic` 回归测试）。
+
 2026-12-07（0.1.1 独立按需采集助手与全项目加固）：将 ScreenCaptureKit 截图、录屏和窗口枚举拆分至独立按需助手 `AuleumCapture.app`（运行时自动同步到 `~/Library/Application Support/Auleum/AuleumCapture.app` 并经 LaunchServices 拉起，系统权限列表统一显示为「幕帘」），实机验证授权录屏时不再弹「退出并重新打开」重启框，主程序全程免重启；核心防窥与录屏权限解耦（仅辅助功能即可开启 gamma 黑幕与物理输入拦截）。同步修复窗口/应用采集在助手主线程同步等待 `NSScreen` 的 30 秒死锁与多屏坐标系缩放错位、助手 `RunLoop.main` 与 MP4 异常停录收尾、按 Bundle ID 排除主程序与助手自身窗口、状态面板 1 Hz 主线程读取 2 MB 审计日志卡顿、设置页与浮窗无谓拉起助手、FD 二次关闭与并发录屏竞态、`InputGuard` 热路径锁与修饰键切换、`HealthWatchdog` 后台线程 `deinit` 泄漏；构建脚本合并为单次并行 `swift build -c release` 并精简助手图标。`./Scripts/test.sh` 为 **113 tests / 19 suites** 全通过。
 
 2026-12-04（0.1.0 中文显示名「幕帘」与核心扩展）：中文本地化显示名实机验证在 Finder、Spotlight、系统设置权限/登录项中均显示为「幕帘」（底层保持 `Auleum.app` 与既有配置/CLI 兼容）；上线按真实远控输入激活的远程兼容模式（实机后台运行 4 个 `UU 远程` 驻留进程时正确保持 `auto-standby`）、按持久 UUID 分屏选择遮挡、窗口/应用级截图与录屏、认证遮挡层抬升至 990/991、`InputGuard` 迁入独立高优先级 `CFRunLoop` 线程、`GlobalHotkeyDispatcher` 单 tap 合并以及 `UpdateStateMachine`。`./Scripts/test.sh` 为 **102 tests / 17 suites** 全通过。

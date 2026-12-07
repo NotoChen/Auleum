@@ -52,10 +52,7 @@ public final class HealthWatchdog {
         lock.unlock()
 
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isRunning(generation: startedGeneration) else { return }
-            // stop() 后立刻 start() 时，上一轮排队的 async 可能后到；
-            // generation 不匹配就直接丢弃，避免留下两个心跳 Timer。
-            self.mainTimer?.invalidate()
+            guard let self else { return }
             let timer = Timer(timeInterval: self.interval, repeats: true) { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()
@@ -63,10 +60,22 @@ public final class HealthWatchdog {
                 self.lock.unlock()
             }
             timer.tolerance = min(0.25, self.interval * 0.25)
-            RunLoop.main.add(timer, forMode: .common)
+
+            // 在同一把锁下校验 generation 并替换 mainTimer，彻底杜绝 stop() 竞态泄漏心跳 Timer。
             self.lock.lock()
-            self.mainTimer = timer
+            let stillCurrent = self.running && self.generation == startedGeneration
+            let previous = self.mainTimer
+            if stillCurrent {
+                self.mainTimer = timer
+            }
             self.lock.unlock()
+
+            previous?.invalidate()
+            if stillCurrent {
+                RunLoop.main.add(timer, forMode: .common)
+            } else {
+                timer.invalidate()
+            }
         }
 
         let timer = DispatchSource.makeTimerSource(queue: queue)

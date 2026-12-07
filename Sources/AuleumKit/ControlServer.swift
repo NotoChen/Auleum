@@ -237,12 +237,18 @@ public final class ControlServer {
             }
             let rSlots = readSlots
             clientQueue.async { [weak self] in
-                defer { rSlots.signal() }
+                var readSlotReleased = false
+                func releaseReadSlotOnce() {
+                    guard !readSlotReleased else { return }
+                    readSlotReleased = true
+                    rSlots.signal()
+                }
+                defer { releaseReadSlotOnce() }
                 guard let self else {
                     close(client)
                     return
                 }
-                self.serve(client)
+                self.serve(client, releaseReadSlot: releaseReadSlotOnce)
             }
         }
     }
@@ -251,7 +257,7 @@ public final class ControlServer {
         "capture", "record_start", "status", "windows",
     ]
 
-    private func serve(_ client: Int32) {
+    private func serve(_ client: Int32, releaseReadSlot: () -> Void) {
         defer { close(client) }
 
         var uid: uid_t = 0
@@ -267,6 +273,8 @@ public final class ControlServer {
             deadline: Date().addingTimeInterval(5)
         ),
               let handler else { return }
+        // 请求行读取完成后立即归还 readSlots，避免大量排队慢命令饿死应急 `panic` 通道。
+        releaseReadSlot()
         let request = (try? JSONDecoder().decode(ControlRequest.self, from: line))
             ?? ControlRequest(cmd: "invalid")
 

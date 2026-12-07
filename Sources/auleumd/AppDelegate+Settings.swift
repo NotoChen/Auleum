@@ -241,7 +241,7 @@ extension AppDelegate {
             if bundlePath.hasSuffix(".app") {
                 let relaunch = Process()
                 relaunch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                relaunch.arguments = ["-n", bundlePath]
+                relaunch.arguments = ["-n", "-g", bundlePath]
                 try? relaunch.run()
             }
             NSApp.terminate(nil)

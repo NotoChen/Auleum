@@ -133,6 +133,11 @@ final class StatusPopoverController: NSObject, NSPopoverDelegate {
         popover.performClose(nil)
     }
 
+    func refreshIfShown() {
+        guard popover.isShown else { return }
+        dashboard.refreshNow()
+    }
+
     func popoverDidClose(_ notification: Notification) {
         dashboard.stop()
     }

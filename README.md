@@ -264,7 +264,7 @@ auleum://settings
 ./Scripts/test.sh
 ```
 
-只依赖 Command Line Tools；脚本会处理 Swift Testing 宏插件路径，用 Xcode 工具链时也可以直接 `swift test`。最近一次源码测试：**113 tests / 19 suites**。仓库不包含 CI；发布和产物校验走本地脚本。
+只依赖 Command Line Tools；脚本会处理 Swift Testing 宏插件路径，用 Xcode 工具链时也可以直接 `swift test`。最近一次源码测试：**118 tests / 19 suites**。仓库不包含 CI；发布和产物校验走本地脚本。
 
 测试机为 Apple M1、双屏、macOS 27.2；代码目标 macOS 14+，但 macOS 14/15 的 gamma、权限面板和 ScreenCaptureKit 行为仍需单独实测。历史验证记录见 [docs/verification.md](docs/verification.md)。
 

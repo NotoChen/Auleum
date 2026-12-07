@@ -176,4 +176,100 @@ struct CaptureHelperTests {
         let offscreen = CGRect(x: 5000, y: 5000, width: 300, height: 200)
         #expect(CaptureBroker.displayScale(forWindowFrame: offscreen, displays: displays) == 2.0)
     }
+
+    @Test("CaptureHelperClient startRecording and stopRecording complete without lock deadlock and record frames")
+    func recordingStartStopRoundTripOverSocketpair() throws {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        let clientFD = fds[0]
+        let helperFD = fds[1]
+        let fakeHelperURL = URL(fileURLWithPath: "/tmp/FakeCaptureHelper.app")
+        let token = "test-token-1234"
+
+        let helperDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer {
+                Darwin.close(helperFD)
+                helperDone.signal()
+            }
+            guard let startReq = CaptureHelperWire.readMessage(CaptureHelperRequest.self, from: helperFD),
+                  startReq.token == token,
+                  startReq.action == .recordStartDisplayIndex else {
+                return
+            }
+            _ = CaptureHelperWire.writeMessage(
+                CaptureHelperResponse(ok: true, recordingStarted: true),
+                to: helperFD
+            )
+            guard let stopReq = CaptureHelperWire.readMessage(CaptureHelperRequest.self, from: helperFD),
+                  stopReq.token == token,
+                  stopReq.action == .recordStop else {
+                return
+            }
+            let stopPayload = CaptureHelperStopResultPayload(
+                Recorder.StopResult(url: URL(fileURLWithPath: startReq.outputPath ?? "/tmp/out.mp4"), frames: 42)
+            )
+            _ = CaptureHelperWire.writeMessage(
+                CaptureHelperResponse(ok: true, recordingStopped: stopPayload),
+                to: helperFD
+            )
+        }
+
+        let client = CaptureHelperClient(
+            helperURLProvider: { fakeHelperURL },
+            customConnector: { _ in (fd: clientFD, token: token, pid: 0) }
+        )
+        let outURL = URL(fileURLWithPath: "/tmp/auleum-rec-test.mp4")
+        try client.startRecording(to: outURL, displayIndex: 0)
+        #expect(client.isRecording)
+        #expect(client.isRecordingBusy)
+
+        let stopped = try client.stopRecording()
+        #expect(stopped.frames == 42)
+        #expect(stopped.url.path == outURL.path)
+        #expect(!client.isRecording)
+        #expect(!client.isRecordingBusy)
+        #expect(client.recordingSnapshot().framesAppended == 42)
+        #expect(helperDone.wait(timeout: .now() + 2.0) == .success)
+    }
+
+    @Test("CaptureHelperClient abandonRecording cleanly closes active socket without double-close")
+    func recordingAbandonUnblocksHelper() throws {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        let clientFD = fds[0]
+        let helperFD = fds[1]
+        let fakeHelperURL = URL(fileURLWithPath: "/tmp/FakeCaptureHelper.app")
+        let token = "abandon-token-9999"
+
+        let helperSawEOF = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer {
+                Darwin.close(helperFD)
+                helperSawEOF.signal()
+            }
+            guard let startReq = CaptureHelperWire.readMessage(CaptureHelperRequest.self, from: helperFD),
+                  startReq.token == token else {
+                return
+            }
+            _ = CaptureHelperWire.writeMessage(
+                CaptureHelperResponse(ok: true, recordingStarted: true),
+                to: helperFD
+            )
+            // 等待主进程 abandon 关闭连接，readMessage 应立刻返回 nil。
+            _ = CaptureHelperWire.readMessage(CaptureHelperRequest.self, from: helperFD)
+        }
+
+        let client = CaptureHelperClient(
+            helperURLProvider: { fakeHelperURL },
+            customConnector: { _ in (fd: clientFD, token: token, pid: 0) }
+        )
+        try client.startRecording(to: URL(fileURLWithPath: "/tmp/auleum-abandon.mp4"), displayIndex: 0)
+        #expect(client.isRecording)
+
+        client.abandonRecording()
+        #expect(!client.isRecording)
+        #expect(!client.isRecordingBusy)
+        #expect(helperSawEOF.wait(timeout: .now() + 2.0) == .success)
+    }
 }

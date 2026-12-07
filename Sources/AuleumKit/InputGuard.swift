@@ -308,7 +308,7 @@ public final class InputGuard {
     private var runLoopSource: CFRunLoopSource?
     private var gestureRunLoopSource: CFRunLoopSource?
     private var tapRunLoop: CFRunLoop?
-    private var tapThread: Thread?
+    private var tapThread: TapThread?
     private var tapGeneration: UInt64 = 0
     private var holdWorkItem: DispatchWorkItem?
     private var escDown = false
@@ -321,19 +321,34 @@ public final class InputGuard {
     /// 独立高优先级 RunLoop 线程承载 HID/手势事件 tap，避免主线程 UI 抖动导致系统超时禁用 tap。
     private final class TapThread: Thread {
         private let ready = DispatchSemaphore(value: 0)
-        private(set) var runLoop: CFRunLoop?
+        private let exited = DispatchSemaphore(value: 0)
+        private let stateLock = NSLock()
+        private var _runLoop: CFRunLoop?
+        private var stopRequested = false
+
+        var runLoop: CFRunLoop? {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _runLoop
+        }
 
         override func main() {
+            defer { exited.signal() }
             autoreleasepool {
                 let current = CFRunLoopGetCurrent()
-                runLoop = current
+                stateLock.lock()
+                _runLoop = current
+                let shouldExitImmediately = stopRequested
+                stateLock.unlock()
+                ready.signal()
+                guard !shouldExitImmediately else { return }
+
                 // 空转源保持 RunLoop 在添加/移除 tap source 之间不退出。
                 var context = CFRunLoopSourceContext()
                 let keepAlive = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context)
                 if let keepAlive {
                     CFRunLoopAddSource(current, keepAlive, .commonModes)
                 }
-                ready.signal()
                 CFRunLoopRun()
                 if let keepAlive {
                     CFRunLoopRemoveSource(current, keepAlive, .commonModes)
@@ -345,8 +360,25 @@ public final class InputGuard {
             name = "io.github.notochen.auleum.input-guard"
             qualityOfService = .userInteractive
             start()
-            _ = ready.wait(timeout: .now() + 2)
+            guard ready.wait(timeout: .now() + 2) == .success else {
+                requestStop(waitTimeout: 0)
+                return nil
+            }
             return runLoop
+        }
+
+        func requestStop(waitTimeout: TimeInterval = 1.0) {
+            stateLock.lock()
+            stopRequested = true
+            let loop = _runLoop
+            stateLock.unlock()
+            if let loop {
+                CFRunLoopStop(loop)
+                CFRunLoopWakeUp(loop)
+            }
+            if waitTimeout > 0, Thread.current != self {
+                _ = exited.wait(timeout: .now() + waitTimeout)
+            }
         }
     }
 
@@ -480,13 +512,18 @@ public final class InputGuard {
     }
 
     public func setEnabled(_ on: Bool) {
+        // 起幕时抓取当前物理 HID 修饰键快照（如快捷键 ⌃⌥⌘C 仍按着），
+        // 避免用户随后松开快捷键修饰键时被误当成新按下而吞掉导致修饰键黏连。
+        let initialPhysicalMods: CGEventFlags = on
+            ? CGEventSource.flagsState(.hidSystemState).intersection(HotkeyPolicy.relevantModifiers)
+            : []
         lock.lock()
         _isEnabled = on
+        lastModifierFlags = initialPhysicalMods
         if !on {
             authenticationInputMode = .none
             escDown = false
             localEscapeTap.reset()
-            lastModifierFlags = []
             let item = holdWorkItem
             holdWorkItem = nil
             lock.unlock()
@@ -575,6 +612,7 @@ public final class InputGuard {
         let primarySource = runLoopSource
         let gestureSource = gestureRunLoopSource
         let runLoop = tapRunLoop
+        let thread = tapThread
         tap = nil
         gestureTap = nil
         runLoopSource = nil
@@ -602,11 +640,16 @@ public final class InputGuard {
             if let gestureSource {
                 CFRunLoopRemoveSource(runLoop, gestureSource, .commonModes)
             }
-            CFRunLoopStop(runLoop)
-            CFRunLoopWakeUp(runLoop)
         }
         if let primary { CFMachPortInvalidate(primary) }
         if let gesture { CFMachPortInvalidate(gesture) }
+        // 等待 TapThread 退出 CFRunLoopRun，保证回调不再解引用 self（消除 UAF）。
+        if let thread {
+            thread.requestStop(waitTimeout: 1.0)
+        } else if let runLoop {
+            CFRunLoopStop(runLoop)
+            CFRunLoopWakeUp(runLoop)
+        }
     }
 
     private func makePrimaryTap() -> CFMachPort? {
@@ -708,26 +751,30 @@ public final class InputGuard {
         let passwordAuthentication = authInputMode == .password
 
         if type == .flagsChanged {
-            // 密码认证态绝不放行普通合成修饰键；非密码态对物理 CapsLock(57)/Fn(63) 拦截，
-            // 其余修饰键纯释放（当前集合是先前集合的真子集）放行，防止起幕快捷键抬起被吞导致黏连，
-            // 同时避免“放开 ⌘ + 按下 ⌃”被误判为纯释放而漏放。
-            if passwordAuthentication && (origin == .synthetic || origin == .deniedProcess) {
-                return nil
-            }
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-            if !passwordAuthentication && origin.isLocalPhysical && (keyCode == 57 || keyCode == 63) {
-                return nil
-            }
             let currentMods = event.flags.intersection(HotkeyPolicy.relevantModifiers)
-            lock.lock()
-            let previousMods = lastModifierFlags
-            lastModifierFlags = currentMods
-            lock.unlock()
-            if !passwordAuthentication && origin.isLocalPhysical {
-                let isRelease = currentMods.isStrictSubset(of: previousMods)
-                return isRelease ? Unmanaged.passUnretained(event) : nil
+            let pass: Bool
+            if origin.isLocalPhysical {
+                // 仅使用物理来源维护 lastModifierFlags，避免合成/远控事件污染子集判断。
+                lock.lock()
+                let previousMods = lastModifierFlags
+                lastModifierFlags = currentMods
+                lock.unlock()
+                if passwordAuthentication {
+                    pass = true
+                } else if keyCode == 57 || keyCode == 63 {
+                    pass = false
+                } else {
+                    pass = currentMods.isStrictSubset(of: previousMods)
+                }
+            } else {
+                pass = Self.shouldPassNonPhysicalFlagsChanged(
+                    origin: origin,
+                    remoteMode: remoteMode,
+                    passwordAuthentication: passwordAuthentication
+                )
             }
-            return Unmanaged.passUnretained(event)
+            return pass ? Unmanaged.passUnretained(event) : nil
         }
 
         let keyCode: Int64? = (type == .keyDown || type == .keyUp)
@@ -789,7 +836,8 @@ public final class InputGuard {
             // 远控用户可通过撤幕快捷键退出，避免误触退出认证。
             if !authenticationMode, origin.isLocalPhysical, keyCode == 53, type == .keyDown, !isRepeat {
                 lock.lock()
-                let triggered = localEscapeTap.registerDown(window: doubleEscapeSeconds)
+                // 已持有 lock，必须读取内部存储字段 _doubleEscapeSeconds，切勿经计算属性递归加锁。
+                let triggered = localEscapeTap.registerDown(window: _doubleEscapeSeconds)
                 if triggered {
                     escDown = false
                     let item = holdWorkItem
@@ -1017,17 +1065,39 @@ public final class InputGuard {
         lock.unlock()
     }
 
+    /// 非物理来源的 `flagsChanged` 放行策略（便于单测覆盖）。
+    static func shouldPassNonPhysicalFlagsChanged(
+        origin: InputOrigin,
+        remoteMode: Bool,
+        passwordAuthentication: Bool
+    ) -> Bool {
+        switch origin {
+        case .deniedProcess, .deniedVirtualDevice:
+            return false
+        case .synthetic:
+            return !passwordAuthentication
+        case .remoteProcess:
+            return true
+        case .virtualDevice:
+            return remoteMode
+        case .physical:
+            return passwordAuthentication
+        }
+    }
+
     deinit {
         // tap 的 refcon 是 passUnretained(self)：未显式 stop 就释放会悬空。
         // 正常生命周期里 AppDelegate 会一直持有并在 teardown 调用 stop()；
-        // 这里只做线程安全的兜底，不在 deinit 里同步主队列。
+        // 这里同步停止 TapThread 并等待退出，确保回调彻底结束后才释放内存。
         lock.lock()
         let primary = tap
         let gesture = gestureTap
         let runLoop = tapRunLoop
+        let thread = tapThread
         tap = nil
         gestureTap = nil
         tapRunLoop = nil
+        tapThread = nil
         lock.unlock()
         if let primary {
             CGEvent.tapEnable(tap: primary, enable: false)
@@ -1037,7 +1107,9 @@ public final class InputGuard {
             CGEvent.tapEnable(tap: gesture, enable: false)
             CFMachPortInvalidate(gesture)
         }
-        if let runLoop {
+        if let thread {
+            thread.requestStop(waitTimeout: 1.0)
+        } else if let runLoop {
             CFRunLoopStop(runLoop)
             CFRunLoopWakeUp(runLoop)
         }

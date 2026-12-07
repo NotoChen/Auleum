@@ -4,6 +4,7 @@ import AuleumKit
 extension AppDelegate {
     func updateStateChanged(_ state: UpdateState) {
         updateStatusItem()
+        statusPopover?.refreshIfShown()
         settingsWindow?.applyUpdateState(state)
     }
 

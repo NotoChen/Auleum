@@ -249,4 +249,11 @@ public struct UpdateStateMachine: Sendable {
         state.isManual = manual
         state.message = errorMessage
     }
+
+    /// 手动检查结果为 `.upToDate` 展示数秒后自动收起，避免永久占住状态面板高度。
+    public mutating func dismissUpToDateIfStillCurrent() -> Bool {
+        guard state.phase == .upToDate, state.isManual else { return false }
+        state.isManual = false
+        return true
+    }
 }

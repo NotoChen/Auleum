@@ -5,13 +5,23 @@ extension AppDelegate {
     // MARK: - 自动化
 
     func startAutomationScheduler() {
+        guard config.idleAutoVeilEnabled || config.scheduleEnabled else {
+            stopAutomationScheduler()
+            return
+        }
         guard automationTimer == nil else { return }
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             self?.tickAutomation()
         }
+        timer.tolerance = 1.0
         RunLoop.main.add(timer, forMode: .common)
         automationTimer = timer
         tickAutomation()
+    }
+
+    func stopAutomationScheduler() {
+        automationTimer?.invalidate()
+        automationTimer = nil
     }
 
     func tickAutomation(now: Date = Date()) {
@@ -106,5 +116,10 @@ extension AppDelegate {
         scheduleWasInside = false
         idleTriggerArmed = true
         automationRetryAfter = .distantPast
+        if config.idleAutoVeilEnabled || config.scheduleEnabled {
+            startAutomationScheduler()
+        } else {
+            stopAutomationScheduler()
+        }
     }
 }

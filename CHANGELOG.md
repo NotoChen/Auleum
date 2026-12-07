@@ -2,6 +2,25 @@
 
 本项目使用语义化版本号。0.x 版本仍可能调整配置字段和界面结构。
 
+## 0.1.2 — 2026-12-07
+
+### 严重回归修复与深度加固
+
+- **修复两个必发递归锁死锁（P0）**：
+  - 修复 `InputGuard.handlePrimary()` 在物理按下 `Esc` 时持锁读取计算属性 `doubleEscapeSeconds` 导致的递归 `NSLock` 死锁；
+  - 修复 `CaptureHelperClient.stopRecording()` 持 `session.lock` 调用 `currentFD()` 导致的递归 `NSLock` 死锁。
+- **输入拦截与 `TapThread` 加固**：
+  - `InputGuard.setEnabled(true)` 初始化当前物理 HID 修饰键快照，修复快捷键起幕后松开修饰键黏连；隔离非物理来源不污染 `lastModifierFlags`，明确拦截 `.deniedProcess` 及非远程模式下的 `.virtualDevice` `flagsChanged`；
+  - `TapThread` 停止时同步等待 RunLoop 退出消除回调 UAF 风险，启动超时不再泄漏孤儿线程。
+- **`Shield` 与控制面 / 看门狗可靠性修复**：
+  - 修复 `Shield.restoreLevel()` 失败后永久卡在 `demotedForAuth` 认证黑窗态并误清 `veilDegraded` 的问题；
+  - 修复 `Shield.refreshBlackout()` 二次刷新掩盖硬件镜像从属屏失败的问题；保留 `rebuildIfNeeded()` 的分屏子集并修复 `reconfigure(displayIDs: [])` 在认证态下未调用 `lower()`；
+  - `ControlServer` 读取请求行后立刻归还 `readSlots`，避免大量慢命令排队饿死应急 `panic` 通道；
+  - `HealthWatchdog.start()` 在锁内二次校验 generation 防 `stop()` 竞态泄漏心跳定时器。
+- **采集助手与交互细节打磨**：
+  - `CaptureHelperClient` 改用 IO 引用计数管理长连接 FD、支持 `.starting` 阶段 `abandonRecording()`、停录等待延长至 42s、同步后调用 `LSRegisterURL` 刷新元信息、长 `TMPDIR` 自动回退 `/tmp`、独立 `requestAccessQueue` 与强制探测追检；`Recorder` 启动阶段写入器失败不再抢发 `onUnexpectedStop`；
+  - `doctor` 写探测与实时 `veilOn` 主线程同步防闪现桌面；未开启空闲/定时自动化时停掉 5s 定时器省电；手动检查「已是最新版本」5 秒后自动收起并即时刷新弹窗；菜单栏状态徽点静态缓存并增加 1pt 镂空描边。
+
 ## 0.1.1 — 2026-12-07
 
 ### 权限体验与核心修复

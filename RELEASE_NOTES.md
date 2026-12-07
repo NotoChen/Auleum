@@ -1,13 +1,13 @@
-# 幕帘（Auleum）0.1.1
+# 幕帘（Auleum）0.1.2
 
 幕帘（Auleum）是一个 macOS 菜单栏可见性开关：它用输出层 gamma 纯色盖住显示器，拦下物理键鼠，但让拥有录屏权限的 Agent 继续通过 ScreenCaptureKit 截图、录屏和合成输入。
 
 ## 下载
 
-- `Auleum-0.1.1.dmg`：推荐安装包。
-- `Auleum-0.1.1.zip`：应用压缩包（供内置自动更新与手动解压使用）。
+- `Auleum-0.1.2.dmg`：推荐安装包。
+- `Auleum-0.1.2.zip`：应用压缩包（供内置自动更新与手动解压使用）。
 - `*.sha256`：对应单个产物的 SHA-256。
-- `Auleum-0.1.1.SHA256SUMS`：zip 与 DMG 的合并校验清单。
+- `Auleum-0.1.2.SHA256SUMS`：zip 与 DMG 的合并校验清单。
 
 要求 macOS 14 或更高版本。当前使用 ad-hoc 签名，没有 Apple Developer ID 公证。
 
@@ -25,17 +25,17 @@ xattr -dr com.apple.quarantine /Applications/Auleum.app
 
 首次启动后，在「系统设置 → 隐私与安全性」授权「幕帘」的**设备控制和数据访问**（旧版 macOS 为「辅助功能」）和**录屏与系统录音**——两项授权均**无需重启主程序**。
 
-## 0.1.1 更新亮点
+## 0.1.2 更新亮点（强烈建议升级）
 
-### 权限体验与架构
+### 严重回归修复（P0）
 
-- **录屏授权免重启**：ScreenCaptureKit 截图、录屏和窗口枚举迁移至独立按需助手，系统权限列表统一显示为「幕帘」，授权时不再触发「退出并重新打开」，主程序全程不中断。
-- **核心防窥与录屏解耦**：仅授「辅助功能」即可立即开启 gamma 防窥与物理键鼠拦截；录屏权限仅影响内置 `capture / record / windows`。
+- 修复 `0.1.1` 中幕帘开启时物理按 `Esc` 触发的 `InputGuard` 递归锁死锁。
+- 修复 `0.1.1` 中独立助手模式下停止录屏（`auleumctl record stop`）触发的 `CaptureHelperClient` 递归锁死锁。
 
-### 稳定性、性能与体验修复
+### 稳定性、安全与体验加固
 
-- 修复独立助手模式下窗口/应用级截图与录屏的 30 秒主线程死锁、多屏坐标系缩放错位、异常停录无通知、MP4 收尾截断与主程序窗口漏排除。
-- 加固 `CaptureHelperClient` 录制会话状态机与 FD 原子关闭，自动清除同步助手的隔离标记并清理残留临时文件。
-- 缓存近期会话统计，消除状态面板打开时主线程每秒读取 2 MB 审计日志；减少设置页与引导浮窗对助手的无谓轮询；状态面板支持「检查更新 / 远程兼容」就地反馈、部分屏遮挡提示与菜单栏状态徽点。
-- 修复 `InputGuard` 修饰键切换误放行与热路径锁竞争、`HealthWatchdog` 后台线程 `deinit` 定时器泄漏、`UpdateInstaller` 软链与 LaunchAgent 匹配校验、`SettingsWindow` 重开覆盖外部配置等问题。
-- 构建脚本改为单次并行 `swift build -c release` 并精简助手图标、支持原子安装与打包前严格签名校验。
+- 修复快捷键起幕后修饰键释放黏连与非物理 `flagsChanged` 拦截漏洞，`TapThread` 停止同步等待退出消除回调悬空风险。
+- 修复 `Shield` 认证结束后 gamma 恢复失败卡在认证黑窗态、硬件镜像从属屏漂移被静默忽略，以及 `rebuildIfNeeded()` 覆盖分屏排除的问题。
+- 强化 `CaptureHelperClient` IO 引用计数 FD 生命周期、`.starting` 阶段中止、长 `TMPDIR` 自动回退 `/tmp`、同步后自动刷新 LaunchServices 注册与 42s 停录余量。
+- 修复 `ControlServer` 高并发慢命令排队时 `readSlots` 饿死应急 `panic` 的边界，以及 `HealthWatchdog` 启停竞态泄漏心跳定时器。
+- 优化 `doctor` 防闪屏同步探测、关闭自动化时停表省电、手动更新提示 5 秒自动收起以及菜单栏状态徽点视觉清晰度。

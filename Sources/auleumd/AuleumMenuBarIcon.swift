@@ -14,12 +14,32 @@ enum AuleumGlyph {
     }
 
     static func image(state: BadgeState = .idle) -> NSImage {
-        let base = menuBarImage ?? fallbackImage
-        guard state != .idle else { return base }
-        return badgedImage(base: base, state: state)
+        switch state {
+        case .idle:
+            return menuBarImage ?? fallbackImage
+        case .active:
+            return activeBadgedImage
+        case .recording:
+            return recordingBadgedImage
+        case .degraded:
+            return degradedBadgedImage
+        }
     }
 
-    private static func badgedImage(base: NSImage, state: BadgeState) -> NSImage {
+    private static let activeBadgedImage: NSImage = badgedImage(
+        base: menuBarImage ?? fallbackImage,
+        color: NSColor(srgbRed: 0.90, green: 0.64, blue: 0.24, alpha: 1.0)
+    )
+    private static let recordingBadgedImage: NSImage = badgedImage(
+        base: menuBarImage ?? fallbackImage,
+        color: NSColor(srgbRed: 0.92, green: 0.26, blue: 0.23, alpha: 1.0)
+    )
+    private static let degradedBadgedImage: NSImage = badgedImage(
+        base: menuBarImage ?? fallbackImage,
+        color: NSColor(srgbRed: 0.95, green: 0.55, blue: 0.16, alpha: 1.0)
+    )
+
+    private static func badgedImage(base: NSImage, color: NSColor) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let rendered = NSImage(size: size, flipped: false) { rect in
             // 绘制时按当前菜单栏明暗模式将模板图标着色，避免暗色菜单栏下发黑。
@@ -38,17 +58,13 @@ enum AuleumGlyph {
                 width: dotSize,
                 height: dotSize
             )
-            let color: NSColor
-            switch state {
-            case .idle:
-                color = .clear
-            case .active:
-                color = NSColor(srgbRed: 0.90, green: 0.64, blue: 0.24, alpha: 1.0)
-            case .recording:
-                color = NSColor(srgbRed: 0.92, green: 0.26, blue: 0.23, alpha: 1.0)
-            case .degraded:
-                color = NSColor(srgbRed: 0.95, green: 0.55, blue: 0.16, alpha: 1.0)
-            }
+            // 先挖空 1pt 外圈让徽点与幕帘图标边缘清晰分离。
+            let haloRect = dotRect.insetBy(dx: -1.0, dy: -1.0)
+            NSGraphicsContext.current?.cgContext.saveGState()
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(ovalIn: haloRect).fill()
+            NSGraphicsContext.current?.cgContext.restoreGState()
+
             color.setFill()
             NSBezierPath(ovalIn: dotRect).fill()
             return true

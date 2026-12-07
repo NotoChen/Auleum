@@ -141,17 +141,18 @@ public final class Shield {
 
     public func restoreLevel() {
         guard isUp, demotedForAuth else { return }
+        demotedForAuth = false
+        cursorRevealedForAuth = false
         let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
         // 先涂回 gamma、再关认证黑窗：黑窗还盖着时恢复 gamma 不会闪。
-        // 若恢复失败，保留认证黑窗继续遮挡，交给上层降级并重试。
+        // 若恢复失败，保持 demotedForAuth = false（使 refreshBlackout / reconfigure 持续重试 gamma，
+        // 且 coveredDisplayIDs 真实反映未恢复，防止误清 veilDegraded），仅临时保留 authWindows 防露桌面。
         guard blackout.apply(to: Array(expanded), color: backgroundColor),
               blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs) else {
             blackout.restoreAll()
             reportUnavailable("认证结束后无法恢复输出层黑幕")
             return
         }
-        demotedForAuth = false
-        cursorRevealedForAuth = false
         closeAuthWindows()
         applyCursorVisibility()
     }
@@ -161,18 +162,28 @@ public final class Shield {
     public func refreshBlackout() {
         guard isUp, !demotedForAuth else { return }
         let needsReapply = !blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs)
+            || !authWindows.isEmpty
         if !needsReapply, blackout.refresh() { return }
-        if !needsReapply, blackout.refresh() { return }
-        if needsReapply {
-            let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
-            _ = blackout.apply(to: Array(expanded), color: backgroundColor)
-            if blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs), blackout.refresh() {
-                return
+
+        // refresh() 返回 false 时（包括镜像从属屏漂移被移出 blackedDisplayIDs），
+        // 必须立刻对完整 expanded 集合重涂，绝不再盲调第二次 refresh() 掩盖失败屏。
+        let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
+        let applied = blackout.apply(to: Array(expanded), color: backgroundColor)
+        if applied, blackout.blackedDisplayIDs.isSuperset(of: expanded), blackout.refresh() {
+            if !authWindows.isEmpty {
+                closeAuthWindows()
+                applyCursorVisibility()
             }
+            return
         }
+
         let missing = targetDisplayIDs.subtracting(blackout.blackedDisplayIDs)
         if missing.isEmpty {
-            // 目标屏都还在遮挡，只是某个镜像从属屏写不进去：保持幕帘。
+            if !authWindows.isEmpty {
+                closeAuthWindows()
+                applyCursorVisibility()
+            }
+            // 目标屏都还在遮挡，只是某个镜像从属屏写不进去：保持幕帘并上报。
             if shouldReportPartialFailure() {
                 reportUnavailable("镜像显示器无法维持输出层黑幕")
             }
@@ -204,6 +215,10 @@ public final class Shield {
     public func reconfigure(displayIDs: [CGDirectDisplayID]) -> Bool {
         guard isUp else { return raise(displayIDs: displayIDs) }
         targetDisplayIDs = Set(displayIDs)
+        guard !targetDisplayIDs.isEmpty else {
+            lower()
+            return true
+        }
         if demotedForAuth {
             closeAuthWindows()
             let targets = ScreenInventory.current().filter {
@@ -220,10 +235,6 @@ public final class Shield {
             )
             return true
         }
-        guard !targetDisplayIDs.isEmpty else {
-            lower()
-            return true
-        }
         let expanded = Self.expandingHardwareMirrors(of: targetDisplayIDs)
         let applied = blackout.apply(to: Array(expanded), color: backgroundColor)
         if !applied || !blackout.blackedDisplayIDs.isSuperset(of: targetDisplayIDs) {
@@ -237,11 +248,14 @@ public final class Shield {
             applyCursorVisibility()
             return false
         }
+        if !authWindows.isEmpty {
+            closeAuthWindows()
+        }
         applyCursorVisibility()
         return true
     }
 
-    /// 显示器热插拔/分辨率变化时重建，避免只盖住其中一块。
+    /// 显示器热插拔/分辨率变化时重建，保留既有分屏目标子集，避免覆写单屏排除配置。
     @discardableResult
     public func rebuildIfNeeded() -> Bool {
         guard isUp else { return true }
@@ -252,8 +266,10 @@ public final class Shield {
         }
 
         let currentIDs = Set(screens.map(\.displayID))
-        targetDisplayIDs = currentIDs
-        for displayID in authWindows.keys where !currentIDs.contains(displayID) {
+        let preserved = targetDisplayIDs.intersection(currentIDs)
+        targetDisplayIDs = preserved.isEmpty ? currentIDs : preserved
+        let targetScreens = screens.filter { targetDisplayIDs.contains($0.displayID) }
+        for displayID in authWindows.keys where !targetDisplayIDs.contains(displayID) {
             if let window = authWindows.removeValue(forKey: displayID) {
                 window.orderOut(nil)
                 window.close()
@@ -261,7 +277,7 @@ public final class Shield {
         }
 
         if demotedForAuth {
-            for screen in screens {
+            for screen in targetScreens {
                 if let window = authWindows[screen.displayID] {
                     if window.frame != screen.frame {
                         window.setFrame(screen.frame, display: true)

@@ -19,6 +19,7 @@ final class UpdateController: @unchecked Sendable {
     private var downloadTask: Task<Void, Never>?
     private var timer: Timer?
     private var initialTimer: Timer?
+    private var upToDateResetWorkItem: DispatchWorkItem?
     private var started = false
 
     private let lastCheckKey = "io.github.notochen.auleum.lastUpdateCheck"
@@ -35,6 +36,7 @@ final class UpdateController: @unchecked Sendable {
         downloadTask?.cancel()
         timer?.invalidate()
         initialTimer?.invalidate()
+        upToDateResetWorkItem?.cancel()
     }
 
     func start() {
@@ -55,6 +57,8 @@ final class UpdateController: @unchecked Sendable {
         timer = nil
         initialTimer?.invalidate()
         initialTimer = nil
+        upToDateResetWorkItem?.cancel()
+        upToDateResetWorkItem = nil
     }
 
     /// 设置页保存后调用：自动检查开关变化时重建定时器。
@@ -91,6 +95,8 @@ final class UpdateController: @unchecked Sendable {
             return
         }
 
+        upToDateResetWorkItem?.cancel()
+        upToDateResetWorkItem = nil
         publish()
         onAudit?("update_check_started", ["manual": manual])
 
@@ -101,7 +107,8 @@ final class UpdateController: @unchecked Sendable {
                     currentVersion: self.currentVersion
                 )
                 guard !Task.isCancelled else { return }
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
                     self.checkTask = nil
                     // 仅在网络检查真正成功后记录冷却时间，避免离线开机检查把 6 小时周期写死。
                     UserDefaults.standard.set(Date(), forKey: self.lastCheckKey)
@@ -118,6 +125,17 @@ final class UpdateController: @unchecked Sendable {
                             "latest": latest.description,
                             "manual": manual,
                         ])
+                        if manual {
+                            let item = DispatchWorkItem { [weak self] in
+                                guard let self else { return }
+                                self.upToDateResetWorkItem = nil
+                                if self.machine.dismissUpToDateIfStillCurrent() {
+                                    self.publish()
+                                }
+                            }
+                            self.upToDateResetWorkItem = item
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: item)
+                        }
                     case let .available(found):
                         self.onAudit?("update_available", [
                             "version": found.version.description,
@@ -129,7 +147,8 @@ final class UpdateController: @unchecked Sendable {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
                     self.checkTask = nil
                     self.machine.finishCheckFailure(error.localizedDescription, manual: manual)
                     self.publish()

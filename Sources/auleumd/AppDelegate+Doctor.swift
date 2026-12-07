@@ -61,23 +61,24 @@ extension AppDelegate {
         } else {
             lines.append("显示器：\(displayCount) 块（录屏未授权，跳过 SCK 探测）")
         }
-        let displayIDs = onMain { ScreenInventory.current().map(\.displayID) }
-        let blackoutSupported: Bool
-        let blackoutState: String
-        if mainState.veil {
-            blackoutSupported = true
-            blackoutState = "幕帘开启中，跳过写探测"
-        } else {
-            let unsupported = displayIDs.filter { !Shield.supportsOutputBlackout($0) }
-            blackoutSupported = !displayIDs.isEmpty && unsupported.isEmpty
-            if displayIDs.isEmpty {
-                blackoutState = "没有可用显示器"
-            } else if unsupported.isEmpty {
-                blackoutState = "\(displayIDs.count) 块显示器支持"
-            } else {
-                blackoutState = "不支持：\(unsupported.map(String.init).joined(separator: ","))"
+        // 在主线程上与实时 veilOn 状态同步执行写探测：避免 doctor 耗时检查期间用户起幕，
+        // 导致 supportsOutputBlackout 调用 CGDisplayRestoreColorSyncSettings 闪现桌面。
+        let blackoutProbe: (supported: Bool, state: String) = onMain {
+            if self.veilOn {
+                return (true, "幕帘开启中，跳过写探测")
             }
+            let displayIDs = ScreenInventory.current().map(\.displayID)
+            guard !displayIDs.isEmpty else {
+                return (false, "没有可用显示器")
+            }
+            let unsupported = displayIDs.filter { !Shield.supportsOutputBlackout($0) }
+            if unsupported.isEmpty {
+                return (true, "\(displayIDs.count) 块显示器支持")
+            }
+            return (false, "不支持：\(unsupported.map(String.init).joined(separator: ","))")
         }
+        let blackoutSupported = blackoutProbe.supported
+        let blackoutState = blackoutProbe.state
         lines.append("输出层黑幕 API：\(blackoutState)")
         let tapOK = canCreateTap()
         let gestureTapOK = canCreateGestureTap()
